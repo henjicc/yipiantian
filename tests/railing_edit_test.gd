@@ -92,7 +92,7 @@ func _run() -> void:
 	while scene.busy: await process_frame
 	await draw(scene,[[-4,0],[4,0]])
 	while scene.busy: await process_frame
-	expect(scene.custom_railing and scene.current_plan.points.is_empty(),"erasing everything keeps an empty editable stage, not a preset")
+	expect(scene.custom_path and scene.current_plan.points.is_empty(),"erasing everything keeps an empty editable stage, not a preset")
 	scene.focus("joint")
 	await click(scene.undo_button)
 	while scene.busy: await process_frame

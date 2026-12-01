@@ -6,10 +6,12 @@ const GROUPS := {"leaf":"叶菜", "root":"根菜", "aromatic":"香辛菜", "stem
 const CROP_GROUPS := {
 	"greens":"leaf", "radish":"root", "spinach":"leaf", "lettuce":"leaf",
 	"chrysanthemum":"leaf", "coriander":"aromatic", "celery":"stem", "mustard":"leaf",
-	"tatsoi":"leaf", "carrot":"root", "scallion":"aromatic", "garlic":"aromatic", "luffa":"fruit",
+	"tatsoi":"leaf", "carrot":"root", "scallion":"aromatic", "garlic":"aromatic", "luffa":"fruit", "cowpea":"fruit", "hyacinth_bean":"fruit",
 }
 const CROPS := {
 	"luffa": {"name": "丝瓜", "minutes": 75, "water": .20},
+	"cowpea": {"name": "豇豆", "minutes": 65, "water": .20},
+	"hyacinth_bean": {"name": "扁豆", "minutes": 85, "water": .20},
 	"greens": {"name": "青菜", "minutes": 30, "water": .20},
 	"radish": {"name": "白萝卜", "minutes": 90, "water": .20},
 	"spinach": {"name": "菠菜", "minutes": 45, "water": .24},
@@ -35,7 +37,7 @@ static func definition(crop_id: String) -> Dictionary:
 	if not CROPS.has(crop_id):
 		return {}
 	var crop: Dictionary = CROPS[crop_id]
-	return {"id": crop_id, "name": crop.name, "duration_seconds": crop.minutes * 60.0, "water_progress": crop.water,
+	return {"id": crop_id, "name": crop.name, "duration_seconds": crop.minutes * 60.0, "regrowth_seconds": {"luffa":2400.0,"cowpea":2100.0,"hyacinth_bean":2700.0}.get(crop_id,0.0), "water_progress": crop.water,
 		"group":CROP_GROUPS[crop_id]}
 
 static func varieties(harvested: Dictionary) -> int:
@@ -62,4 +64,4 @@ static func seeds(trellis: bool) -> Array[String]:
 	return result
 
 static func supports(crop_id: String, trellis: bool) -> bool:
-	return CROPS.has(crop_id) and ((crop_id=="luffa")==trellis)
+	return CROPS.has(crop_id) and ((crop_id in ["luffa","cowpea","hyacinth_bean"])==trellis)

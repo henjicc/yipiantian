@@ -604,7 +604,7 @@ func _open_basket() -> void:
 	_refresh_hud()
 
 func _scene_entry_at(point: Vector2) -> String:
-	var hit: MeshInstance3D=decoration_layout.environment_surface_at(point)
+	var hit: GeometryInstance3D=decoration_layout.environment_surface_at(point)
 	if hit==null: return ""
 	var tool: String = $Environment/DoorTools.tool_for_mesh(hit)
 	if tool == "rest": return "rest"
@@ -817,6 +817,8 @@ func _apply_construction(snapshot: Dictionary, undo: bool) -> void:
 		return
 	unchanged=snapshot.duplicate(true)
 	unchanged.construction.trellis=current.construction.trellis.duplicate(true)
+	unchanged.construction.trellis_paths=current.construction.trellis_paths.duplicate(true)
+	unchanged.construction.trellis_bay=current.construction.trellis_bay
 	if unchanged==current:
 		_apply_trellis(snapshot,undo)
 		return
@@ -1076,6 +1078,9 @@ func _apply_trellis(snapshot: Dictionary, undo: bool) -> void:
 		island_builder.set_busy(false,preview.message);return
 	var animal_issue: String=preview.animal_issue(plan)
 	if not animal_issue.is_empty(): island_builder.set_busy(false,animal_issue);return
+	island_builder.set_busy(true,"正在整理菜架…")
+	await preview.finalize_geometry()
+	if _exiting: return
 	var started: int=Time.get_ticks_msec()
 	var candidate: RefCounted=farm_state.copy()
 	if not candidate.apply_layout(snapshot,clock.call()).ok:
@@ -1407,7 +1412,7 @@ func _physics_process(_delta: float) -> void:
 					elif same_entry: _open_scene_entry(entry)
 				_pressed_field=-1;_pressed_cell="";_press_context={}
 				continue
-		var hit: Dictionary = _farm_hit(pick.position)
+		var hit: Dictionary = _farm_hit(pick.position,true)
 		var index: int = hit.get("field", -1)
 		var cell_id: String = hit.get("cell", "")
 		if pick.down:
@@ -1475,12 +1480,27 @@ func _cell_at(screen_point: Vector2, field_index: int) -> String:
 	return str(hit.get("cell", "")) if hit.get("field", -1) == field_index else ""
 
 
-func _farm_hit(screen_point: Vector2) -> Dictionary:
+func _farm_hit(screen_point: Vector2,visual_rack: bool=false) -> Dictionary:
 	var origin := camera.project_ray_origin(screen_point)
 	var end := origin + camera.project_ray_normal(screen_point) * 120.0
 	var query := PhysicsRayQueryParameters3D.create(origin, end, 1)
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	if hit.is_empty():
+	if hit.is_empty() or int(hit.collider.get_meta("field_index", -1))<0:
+		if not visual_rack: return {}
+		var projected: Vector3=courtyard_plan.ground_ray(origin,camera.project_ray_normal(screen_point))
+		var nearby: bool=false
+		var point:=Vector2(projected.x,projected.z)
+		for run: Dictionary in TrellisSlots.Construction.trellis_runs(courtyard_plan):
+			for i: int in (run.points.size() if run.closed else run.points.size()-1):
+				var pose: Transform3D=TrellisSlots.Construction.trellis_pose(courtyard_plan)
+				var a: Vector3=pose*Vector3(run.points[i][0],0,run.points[i][1])
+				var b: Vector3=pose*Vector3(run.points[(i+1)%run.points.size()][0],0,run.points[(i+1)%run.points.size()][1])
+				if point.distance_to(Geometry2D.get_closest_point_to_segment(point,Vector2(a.x,a.z),Vector2(b.x,b.z)))<3.0: nearby=true;break
+			if nearby: break
+		if not nearby: return {}
+		var surface: GeometryInstance3D=decoration_layout.environment_surface_at(screen_point)
+		var rack: Node3D=$Environment/EntranceTrellis
+		if surface!=null and rack.is_ancestor_of(surface): return {"field":TrellisCrops.INDEX,"cell":""}
 		return {}
 	var index: int = int(hit.collider.get_meta("field_index", -1))
 	if index < 0:
@@ -1508,8 +1528,11 @@ func _focus_field(index: int) -> void:
 	var framing: Vector2=body.get_meta("field_size")
 	if index==TrellisCrops.INDEX:
 		var dimensions: Vector3=TrellisSlots.Construction.trellis_size(courtyard_plan)
-		center.y+=dimensions.z*.35
-		framing=Vector2(dimensions.y+.8,maxf(dimensions.z,dimensions.x*.65))
+		var outline: PackedVector2Array=TrellisSlots.Construction.trellis_footprint(courtyard_plan)
+		var bounds:=Rect2(outline[0],Vector2.ZERO)
+		for p: Vector2 in outline: bounds=bounds.expand(p)
+		center=Vector3(bounds.get_center().x,courtyard_plan.anchors.trellis.y+dimensions.z*.35,bounds.get_center().y)
+		framing=Vector2(bounds.size.x+.8,maxf(dimensions.z,bounds.size.y+.8))
 	camera.focus_field(center,framing)
 	_refresh_hud()
 

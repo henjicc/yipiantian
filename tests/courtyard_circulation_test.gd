@@ -26,6 +26,7 @@ func _run() -> void:
 	corner.bake()
 	expect(corner.path(Vector2(.8,.48),Vector2(.8,1.28)).is_empty(),"Disconnected thin wall never returns an infinite-cost route")
 	root.size=Vector2i(1600,900)
+	if "--visual4k" in OS.get_cmdline_user_args(): root.size=Vector2i(3840,2160)
 	var expanded: bool = "--expanded" in OS.get_cmdline_user_args()
 	output=output.path_join("expanded" if expanded else "original")
 	DirAccess.make_dir_recursive_absolute(output)
@@ -87,7 +88,7 @@ func _run() -> void:
 	for span: Dictionary in plan.fences:
 		var local: Vector3=ground_pool.to_local(span.a)
 		expect(absf(local.x)<ground_pool.size.x*.5 and absf(local.z)<ground_pool.size.z*.5,"All fence feet covered by contact decal bounds")
-	if "--visual" in OS.get_cmdline_user_args():
+	if "--visual" in OS.get_cmdline_user_args() or "--visual4k" in OS.get_cmdline_user_args():
 		scene.atmosphere.set_preview_hour(14.25)
 		await shot("overview.png")
 		scene.camera.set_process(false)
@@ -96,6 +97,16 @@ func _run() -> void:
 			scene.camera.global_position=item.eye
 			scene.camera.look_at(item.at)
 			await shot(item.name)
+		var span: Dictionary=plan.fences[0]
+		var center: Vector3=(span.a+span.b)*.5+Vector3.UP*.4
+		scene.camera.global_position=center+Vector3(center.x,0,center.z).normalized()*2.5+Vector3.UP*1.5;scene.camera.look_at(center)
+		await shot("wood-fence-day.png")
+		var fence: Node3D=world.get_node("BoundaryFence")
+		expect(not fence.find_children("fence_post_near","MultiMeshInstance3D",true,false).is_empty(),"Main scene uses textured wooden components")
+		# Actual top post pixels must resolve to the instanced fence, not its ground.
+		var picked: GeometryInstance3D=scene.decoration_layout.environment_surface_at(scene.camera.unproject_position(span.a+Vector3.UP*.85*span.height))
+		expect(picked is MultiMeshInstance3D and fence.is_ancestor_of(picked),"Real instanced post remains clickable")
+		scene.atmosphere.set_preview_hour(22);await shot("wood-fence-night.png")
 	scene.farm_audio.shutdown()
 	await create_timer(.1).timeout
 	scene.queue_free()

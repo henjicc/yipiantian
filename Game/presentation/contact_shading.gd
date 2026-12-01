@@ -33,10 +33,29 @@ func collect(node: Node3D, planes: Array) -> void:
 		if mesh == null:
 			continue
 		var placement: Transform3D = mesh_instance.global_transform
+		if not _near_planes(placement*mesh.get_aabb(),planes): continue
 		for vertices: PackedVector3Array in preload("res://scenes/environment/animal_space.gd").mesh_vertices(mesh_instance):
 			for plane: float in planes:
 				_gather(vertices, placement, float(plane))
+	# The baked construction kit keeps repeated poles instanced. Sample its
+	# near tier once while baking contacts, never from a per-frame callback.
+	for instance: MultiMeshInstance3D in node.find_children("*","MultiMeshInstance3D",true,false):
+		if instance.visibility_range_begin>0 or instance.multimesh==null: continue
+		var batch: MultiMesh=instance.multimesh
+		var placements: Array[Transform3D]=[]
+		for i: int in batch.instance_count:
+			var pose: Transform3D=instance.global_transform*batch.get_instance_transform(i)
+			if _near_planes(pose*batch.mesh.get_aabb(),planes): placements.append(pose)
+		if placements.is_empty(): continue
+		for surface: int in batch.mesh.get_surface_count():
+			var vertices: PackedVector3Array=batch.mesh.surface_get_arrays(surface)[Mesh.ARRAY_VERTEX]
+			for pose: Transform3D in placements:
+				for plane: float in planes: _gather(vertices,pose,plane)
 
+static func _near_planes(bounds: AABB,planes: Array) -> bool:
+	for plane: float in planes:
+		if bounds.position.y<=plane+.10 and bounds.end.y>=plane-.16: return true
+	return false
 
 func _gather(vertices: PackedVector3Array, placement: Transform3D, plane: float) -> void:
 	var cells: Dictionary = _levels.get(plane, {})

@@ -53,8 +53,10 @@ func _run() -> void:
 				expect(embedded,"actual rails and braces attach inside solid posts on fitted paths and closing seam")
 		model.free()
 	expect(Kit.plan("闭合",{"stroke":loop},"railing").closed,"near-start release closes loop")
-	for shape: Array in [[[0,0],[.1,0]],[[0,0],[0,0]],[[0,0],[3,3],[0,3],[3,0]],[[0,0],[3,0],[.1,.1]]]:
-		expect(Path.fit(shape,1.35).has("error"),"short, repeated, crossing and hairpin paths are rejected")
+	for shape: Array in [[[0,0],[.1,0]],[[0,0],[0,0]]]:
+		expect(Path.fit(shape,1.35).has("error"),"short clicks and repeated points do not create empty geometry")
+	for shape: Array in [[[0,0],[3,3],[0,3],[3,0]],[[0,0],[3,0],[.1,.1]]]:
+		expect(not Path.fit(shape,1.35).has("error"),"crossings and hairpins automatically fit a buildable route")
 	var scene: Node3D = load("res://scenes/procedural_lab/component_lab.tscn").instantiate()
 	root.add_child(scene)
 	while scene.current_plan.is_empty() or scene.busy: await process_frame

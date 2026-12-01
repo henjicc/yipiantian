@@ -139,7 +139,8 @@ func bamboo_review() -> void:
 			for source: Dictionary in parts._source(part):
 				for surface: int in source.mesh.get_surface_count():
 					var mat: StandardMaterial3D=source.mesh.surface_get_material(surface)
-					expect(mat.albedo_texture==atlas,"all bamboo surfaces share the painted atlas: "+part)
+					var expected: Texture2D=load("res://art/environment/procedural_bridge/post_Color_18e92ae5-d11c-4987-81d4-babb51731181.jpg") if part=="binding" else atlas
+					expect(mat.albedo_texture==expected,"bamboo/rope surfaces use their shared atlas: "+part)
 					expect(mat.albedo_color.r<.9 and mat.albedo_color.g<.9,"authored muted tint survives export: "+part)
 					expect(not mat.normal_enabled and mat.normal_texture==null and mat.roughness_texture==null,"bamboo keeps relief off: "+part)
 					expect(mat.transparency==BaseMaterial3D.TRANSPARENCY_DISABLED,"bamboo remains opaque: "+part)

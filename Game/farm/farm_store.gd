@@ -3,7 +3,7 @@ extends RefCounted
 
 const FarmState = preload("res://farm/farm_state.gd")
 const Decorations = preload("res://farm/decoration_state.gd")
-const VERSION: int = 27
+const VERSION: int = 28
 const MAX_BYTES: int = 524288
 const MAIN: String = "farm.json"
 const BACKUP: String = "farm.backup.json"
@@ -16,7 +16,7 @@ var _expected_missing: bool = true
 var _filesystem: DirAccess
 
 
-func _init(save_directory: String = "user://farm-v27") -> void:
+func _init(save_directory: String = "user://farm-v28") -> void:
 	directory = ProjectSettings.globalize_path(save_directory).simplify_path()
 	var root: String = directory
 	while root != root.get_base_dir(): root = root.get_base_dir()

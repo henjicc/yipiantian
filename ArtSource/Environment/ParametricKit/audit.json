@@ -44,6 +44,7 @@
   },
   "new_tripo_calls": 0,
   "texture_source": "Game/art/environment/parametric_kit/bamboo_gongbi_atlas.png",
+  "rope_texture_source": "Game/art/environment/procedural_bridge/post_Color_18e92ae5-d11c-4987-81d4-babb51731181.jpg",
   "normal_maps": 0,
   "roughness_maps": 0,
   "color_factors_linear": {
@@ -59,10 +60,10 @@
       0.3700000047683716,
       1.0
     ],
-    "GongbiHempBinding": [
-      0.47999998927116394,
-      0.41999998688697815,
-      0.3199999928474426,
+    "MutedHemp": [
+      0.44999998807907104,
+      0.3799999952316284,
+      0.2800000011920929,
       1.0
     ],
     "GongbiBambooCut": [

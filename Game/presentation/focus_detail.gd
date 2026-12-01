@@ -218,7 +218,7 @@ func protected_depth_range() -> Vector2:
 	if _bounds_dirty:
 		for field: Node3D in _fields:
 			var size: Vector2 = field.get_meta("field_size")+Vector2(.2,.25)
-			var bounds := AABB(Vector3(-size.x*.5,-.1,-size.y*.5),Vector3(size.x,.75,size.y))
+			var bounds: AABB = field.get_meta("field_bounds",AABB(Vector3(-size.x*.5,-.1,-size.y*.5),Vector3(size.x,.75,size.y)))
 			for mesh: MeshInstance3D in field.get_node("Crops").find_children("*", "MeshInstance3D", true, false):
 				if mesh.mesh != null and mesh.is_visible_in_tree():
 					var local: Transform3D = field.global_transform.affine_inverse() * mesh.global_transform

@@ -5,6 +5,7 @@ const Poles = preload("res://layout/fence_geometry.gd")
 const PIGMENT = preload("res://scenes/environment/pigment.gdshader")
 const Passage=preload("res://layout/bridge_passage.gd")
 const ConstructionMesh=preload("res://layout/construction_mesh.gd")
+const Kit=preload("res://scenes/procedural_lab/railing_kit.gd")
 static var _plank_arrays: Array=[]
 
 static func _surface() -> ConstructionMesh:
@@ -19,29 +20,37 @@ static func _finish(parent: Node3D, surface: ConstructionMesh, tint: Color) -> v
 	mesh.material_override=material
 	parent.add_child(mesh)
 
-static func trellis(plan: RefCounted) -> Node3D:
+static func trellis(plan: RefCounted, complete: bool=true) -> Node3D:
+	return _trellis_root(plan,Kit.build(_trellis_recipe(plan),complete))
+
+static func trellis_async(plan: RefCounted,tree: SceneTree,progress: Callable) -> Node3D:
+	var model: Node3D=await Kit.build_async(_trellis_recipe(plan),tree,progress)
+	if model==null: return null
+	return _trellis_root(plan,model)
+
+static func _trellis_recipe(plan: RefCounted) -> Dictionary:
+	var size: Vector3=Construction.trellis_size(plan)
+	# Position/yaw are placement only; moving a finished rack reuses its bake.
+	# Game dimensions describe the roof. The kit dimensions describe the feet;
+	# retain the original 4.32m x 0.94m post spacing of the default courtyard rack.
+	var options: Dictionary={"length":size.x-.33,"width":size.y-.32,"height":size.z,"bay":plan.construction.trellis_bay,"slope":0.0,"path":0}
+	if not plan.construction.trellis_paths.is_empty():
+		var paths: Array=[]
+		for entry: Dictionary in plan.construction.trellis_paths:
+			var points: Array=[]
+			for pair: Array in entry.points: points.append([-pair[1],pair[0]])
+			paths.append({"points":points,"closed":entry.closed})
+		options.paths=paths
+	return Kit.plan("庭院菜架",options,"rack")
+
+static func _trellis_root(plan: RefCounted, model: Node3D) -> Node3D:
 	var root:=Node3D.new();root.name="EntranceTrellis"
 	root.transform=Construction.trellis_pose(plan)
 	var size: Vector3=Construction.trellis_size(plan)
-	var bamboo: ConstructionMesh=_surface();var joints: ConstructionMesh=_surface()
-	var bays: int=ceili(size.x/1.2)
-	for i: int in bays+1:
-		var z: float=-size.x*.5+size.x*i/bays
-		for side: float in [-1.0,1.0]:
-			var p:=Vector3(side*size.y*.5,0,z)
-			Poles._pole(bamboo,p,p+Vector3.UP*size.z,.044)
-			for height: float in [.35,.95,1.55,size.z-.06]:
-				if height>size.z: continue
-				Poles._pole(joints,p+Vector3.UP*height,p+Vector3.UP*(height+.025),.052)
-		Poles._pole(bamboo,Vector3(-size.y*.5-.1,size.z,z),Vector3(size.y*.5+.1,size.z,z),.038)
-		if i<bays:
-			var next: float=z+size.x/bays
-			for side: float in [-1.0,1.0]:
-				for h: float in [.6,size.z-.15]: Poles._pole(bamboo,Vector3(side*size.y*.5,h,z),Vector3(side*size.y*.5,h,next),.022)
-	for x: float in [-size.y*.5,0.0,size.y*.5]: Poles._pole(bamboo,Vector3(x,size.z,-size.x*.5),Vector3(x,size.z,size.x*.5),.032)
-	root.set_meta("post_count",(bays+1)*2)
+	model.name="BakedRack";root.add_child(model)
+	model.transform=Transform3D(Basis(Vector3.UP,PI/2),Vector3(0,-.13,0))
+	root.set_meta("post_count",model.get_meta("plan").points.size()*2)
 	root.set_meta("structure_size",size)
-	_finish(root,bamboo,Color("93845b"));_finish(root,joints,Color("61533a"))
 	return root
 
 static func authored_bridge(plan: RefCounted) -> Node3D:

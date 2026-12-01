@@ -26,7 +26,7 @@ const Structures = preload("res://layout/garden_structures.gd")
 const Construction = preload("res://layout/island_construction.gd")
 const Buildings = preload("res://layout/building_layout.gd")
 # Modules whose feet meet a visible surface and therefore need a contact pool.
-const CONTACT_MODULES := ["veranda", "side_wing", "stone_bridge", "climbing_trellis", "bamboo_fence"]
+const CONTACT_MODULES := ["veranda", "side_wing", "stone_bridge"]
 const ROOT := "res://art/environment/"
 var plan := preload("res://layout/courtyard_plan.gd").new()
 var _lod_pairs: Dictionary = {}
@@ -198,8 +198,10 @@ func _circulation_obstacles() -> Dictionary:
 		if node.get_meta("player_dressing_hidden",false): continue
 		if node.name in ["WaterSurface","DistantLandscape","NeighborIslets","DecorationSlots","OsmanthusLeaves","LivingDetails","GardenPaths","PlayerPlants","PlayerRoutes"]: continue
 		if node.has_meta("bank_role") or String(node.name).begins_with("BankGrass"): continue
-		if node.name=="EntranceTrellis" and not plan.construction.trellis.is_empty():
-			result.EntranceTrellis=Construction.trellis_footprint(plan);continue
+		if node.name=="EntranceTrellis":
+			var pieces: Array[PackedVector2Array]=Construction.trellis_footprints(plan)
+			for i: int in pieces.size(): result["EntranceTrellis_%d"%i]=pieces[i]
+			continue
 		# Include shoreline rocks and flower clumps too: a route through them
 		# would look open in layout data but still be blocked to the actual hens.
 		var bottom: float = .05 if node.name in ["MainHouse","Kitchen","PorchDeck","EntranceTrellis"] else .23
@@ -385,10 +387,8 @@ func _build_architecture() -> void:
 	_contact_sources.append(kitchen.get_child(0))
 	for mesh: MeshInstance3D in kitchen.find_children("*","MeshInstance3D",true,false):
 		mesh.set_instance_shader_parameter("ground_contact",Vector2(plan.ground_height,.14))
-	var trellis: Node3D
-	if plan.construction.trellis.is_empty(): trellis=_module("climbing_trellis",plan.anchors.trellis,plan.angles.trellis)
-	else:
-		trellis=Structures.trellis(plan);add_child(trellis);_contact_sources.append(trellis)
+	var trellis: Node3D=Structures.trellis(plan)
+	add_child(trellis);_contact_sources.append(trellis)
 	trellis.name = "EntranceTrellis"
 	var bridge: Node3D=Structures.authored_bridge(plan) if plan.construction.bridge.is_empty() else Structures.bridge(plan)
 	add_child(bridge);_contact_sources.append(bridge);_shore_sources.append(bridge)

@@ -30,8 +30,8 @@ var _rings: Dictionary = {}
 var _preview: Node3D
 var _press_position := Vector2.INF
 var _message: String = "布置"
-var _environment_meshes: Array[MeshInstance3D] = []
-var _triangle_meshes: Dictionary = {}
+var _environment_meshes: Array[GeometryInstance3D] = []
+var _surface_pick=preload("res://scenes/camera_surface_pick.gd").new()
 var _night_weight: float=0
 var _kitchen: Dictionary={}
 const Space=preload("res://scenes/environment/animal_space.gd")
@@ -376,15 +376,19 @@ func _slot_at(point: Vector2) -> String:
 func _collect_environment_meshes(node: Node) -> void:
 	if node == environment.get_water_surface() or node.name == "DistantRiverPanorama":
 		return
-	if node is MeshInstance3D and node.mesh != null:
+	if _pickable_surface(node):
 		_environment_meshes.append(node)
-		var mesh_id: int = node.mesh.get_instance_id()
-		if not _triangle_meshes.has(mesh_id):
-			_triangle_meshes[mesh_id] = node.mesh.generate_triangle_mesh()
 	for child: Node in node.get_children():
 		_collect_environment_meshes(child)
 
+func _pickable_surface(node: Node) -> bool:
+	return (node is MeshInstance3D and node.mesh!=null) or (node is MultiMeshInstance3D and node.get_meta("construction_component",false) and node.visibility_range_begin==0)
+
+func _surfaces(node: Node) -> Array[Node]:
+	return node.find_children("*","GeometryInstance3D",true,false).filter(_pickable_surface)
+
 func refresh_path_geometry() -> void:
+	_surface_pick.clear()
 	_environment_meshes.assign(_environment_meshes.filter(func(mesh: Variant) -> bool: return is_instance_valid(mesh)))
 	_collect_environment_meshes(environment.get_node("GardenPaths"))
 
@@ -399,51 +403,36 @@ func world_point_visible(target: Vector3,excluded: Node=null) -> bool:
 		return false
 	# Stop just before the marker to avoid treating its own hook/support as a wall.
 	var endpoint: Vector3 = target.move_toward(camera.global_position, 0.06)
-	for instance: MeshInstance3D in _environment_meshes:
+	for instance: GeometryInstance3D in _environment_meshes:
 		if not is_instance_valid(instance): continue
 		if not instance.is_visible_in_tree():
 			continue
 		# The selectable site replaces this object; it must not occlude its own marker.
 		if excluded!=null and (instance==excluded or excluded.is_ancestor_of(instance)): continue
-		var inverse: Transform3D = instance.global_transform.affine_inverse()
-		var start: Vector3 = inverse * camera.global_position
-		var end: Vector3 = inverse * endpoint
-		if instance.mesh.get_aabb().intersects_segment(start, end) == null:
-			continue
-		var mesh_id: int = instance.mesh.get_instance_id()
-		var triangles: TriangleMesh = _triangle_meshes[mesh_id]
-		if triangles != null and not triangles.intersect_segment(start, end).is_empty():
+		if _surface_pick.geometry_hit(instance,camera.global_position,endpoint)!=Vector3.INF:
 			return false
 	return true
 
 
-func environment_surface_at(screen_point: Vector2, extra: Node3D=null) -> MeshInstance3D:
+func environment_surface_at(screen_point: Vector2, extra: Node3D=null) -> GeometryInstance3D:
 	# Reuse the existing visibility mesh cache. A scene entrance must be the
 	# actual frontmost surface, not an invisible screen rectangle behind a tree.
 	var origin: Vector3=camera.project_ray_origin(screen_point)
 	var endpoint: Vector3=origin+camera.project_ray_normal(screen_point)*camera.far
-	var nearest: MeshInstance3D=null
+	var nearest: GeometryInstance3D=null
 	var nearest_distance: float=INF
-	var surfaces: Array[Node]=environment.find_children("*","MeshInstance3D",true,false)
-	if is_instance_valid(extra): surfaces.append_array(extra.find_children("*","MeshInstance3D",true,false))
+	var surfaces: Array[Node]=_surfaces(environment)
+	if is_instance_valid(extra): surfaces.append_array(_surfaces(extra))
 	for item: Node3D in _instances.values():
-		surfaces.append_array(item.find_children("*","MeshInstance3D",true,false))
-	if has_preview(): surfaces.append_array(_preview.find_children("*","MeshInstance3D",true,false))
+		surfaces.append_array(_surfaces(item))
+	if has_preview(): surfaces.append_array(_surfaces(_preview))
 	var panorama: Node=environment.get_node_or_null("DistantRiverPanorama")
-	for instance: MeshInstance3D in surfaces:
-		if not instance.is_visible_in_tree() or instance.mesh==null: continue
+	for instance: GeometryInstance3D in surfaces:
+		if not instance.is_visible_in_tree(): continue
 		if instance==environment.get_water_surface() or (panorama!=null and panorama.is_ancestor_of(instance)): continue
-		var inverse: Transform3D=instance.global_transform.affine_inverse()
-		var start: Vector3=inverse*origin
-		var end: Vector3=inverse*endpoint
-		if instance.mesh.get_aabb().intersects_segment(start,end)==null: continue
-		var mesh_id: int=instance.mesh.get_instance_id()
-		if not _triangle_meshes.has(mesh_id): _triangle_meshes[mesh_id]=instance.mesh.generate_triangle_mesh()
-		var triangles: TriangleMesh=_triangle_meshes[mesh_id]
-		if triangles==null: continue
-		var hit: Dictionary=triangles.intersect_segment(start,end)
-		if hit.is_empty(): continue
-		var distance: float=origin.distance_squared_to(instance.to_global(hit.position))
+		var hit: Vector3=_surface_pick.geometry_hit(instance,origin,endpoint)
+		if hit==Vector3.INF: continue
+		var distance: float=origin.distance_squared_to(hit)
 		if distance<nearest_distance:
 			nearest=instance;nearest_distance=distance
 	return nearest

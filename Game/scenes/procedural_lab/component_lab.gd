@@ -18,8 +18,16 @@ var preset_button := Button.new()
 var help := Label.new()
 var brush: Node3D
 var drawn_paths: Array = []
-var custom_railing: bool = false
+var custom_path: bool = false
 var edit_history: Array[Dictionary] = []
+var drawing_states: Dictionary = {}
+var parameter_dragging: bool = false
+var regeneration_pending: bool = false
+var pending_camera_reset: bool = false
+var auto_update := Timer.new()
+var generation_panel := PanelContainer.new()
+var generation_label := Label.new()
+var generation_progress := ProgressBar.new()
 
 func _ready() -> void:
 	# Island-only controls are constructed by the inherited script, but never used
@@ -33,11 +41,15 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_resize)
 	_resize()
 	_setup_environment()
+	auto_update.one_shot=true; auto_update.wait_time=.18
+	auto_update.timeout.connect(func() -> void: regenerate(false))
+	add_child(auto_update)
 	for argument: String in OS.get_cmdline_user_args():
 		if argument.begins_with("--component=") and argument.get_slice("=",1) in ["railing","rack","tree","house"]:
 			kind=argument.get_slice("=",1)
 	_setup_ui()
 	brush=RailingBrush.new(); brush.lab=self; add_child(brush)
+	_update_drawing_controls()
 	await regenerate()
 	await RenderingServer.frame_post_draw
 	print("COMPONENT_LAB_READY kind=%s seed=%s"%[kind,current_plan.seed])
@@ -132,7 +144,7 @@ func _setup_ui() -> void:
 	top.add_child(undo_button)
 	preset_button.text="恢复预设"
 	preset_button.pressed.connect(func() -> void:
-		brush.cancel(); drawn_paths.clear(); custom_railing=false; edit_history.clear()
+		brush.cancel(); drawn_paths.clear(); custom_path=false; edit_history.clear()
 		draw_button.set_pressed_no_signal(false); erase_button.set_pressed_no_signal(false); brush.enabled=false
 		_update_drawing_controls(); regenerate())
 	top.add_child(preset_button)
@@ -141,6 +153,19 @@ func _setup_ui() -> void:
 	help.offset_left=356; help.offset_top=-42; help.offset_bottom=-12
 	help.add_theme_font_size_override("font_size",17)
 	screen.add_child(help)
+	generation_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	generation_panel.offset_left=-210; generation_panel.offset_right=210
+	generation_panel.offset_top=-120; generation_panel.offset_bottom=-48
+	generation_panel.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	screen.add_child(generation_panel)
+	var progress_box := VBoxContainer.new()
+	generation_panel.add_child(progress_box)
+	generation_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	progress_box.add_child(generation_label)
+	generation_progress.show_percentage=false
+	generation_progress.custom_minimum_size.y=12
+	progress_box.add_child(generation_progress)
+	generation_panel.hide()
 	for button: Node in screen.find_children("*","Button",true,false): FarmTheme.pointer_focus(button)
 
 func _populate_parameters() -> void:
@@ -173,14 +198,39 @@ func _populate_parameters() -> void:
 	_slider(parameter_box,"bay","最大开间",.8,1.8,.1,1.35," 米")
 	_slider(parameter_box,"slope","地面坡度",-.18,.18,.02,0)
 
+func _slider(parent: Node,key: String,title: String,low: float,high: float,step: float,value: float,suffix: String = "") -> void:
+	super._slider(parent,key,title,low,high,step,value,suffix)
+	var slider: HSlider=controls[key]
+	slider.drag_started.connect(func() -> void:
+		parameter_dragging=true; auto_update.stop())
+	slider.value_changed.connect(func(_value: float) -> void:
+		if not parameter_dragging: auto_update.start())
+	slider.drag_ended.connect(_end_parameter_drag)
+
+func _end_parameter_drag(changed: bool=true) -> void:
+	if not parameter_dragging: return
+	parameter_dragging=false
+	if changed: regenerate(false)
+
 func _select_kind(index: int) -> void:
+	if busy: return
+	auto_update.stop(); parameter_dragging=false
+	if kind in ["railing","rack"]:
+		var parameters: Dictionary=current_plan.settings.duplicate(true) if current_plan.get("kind","")==kind else current_options()
+		parameters.erase("paths"); parameters.erase("stroke")
+		drawing_states[kind]={"paths":drawn_paths,"custom":custom_path,"history":edit_history.duplicate(true),"parameters":parameters}
 	brush.cancel(); brush.enabled=false
 	draw_button.set_pressed_no_signal(false)
 	erase_button.set_pressed_no_signal(false)
 	kind=["railing","rack","tree","house"][index]
+	var saved: Dictionary=drawing_states.get(kind,{"paths":[],"custom":false,"history":[]})
+	drawn_paths=saved.paths; custom_path=saved.custom; edit_history.assign(saved.history)
 	kind_picker.select(index)
 	wind_check.visible=kind=="tree"
 	_populate_parameters()
+	for key: String in saved.get("parameters",{}):
+		if controls.has(key): controls[key].value=saved.parameters[key]
+	auto_update.stop()
 	_update_drawing_controls()
 	regenerate()
 
@@ -188,19 +238,33 @@ func _set_drawing(enabled: bool) -> void:
 	_set_tool("draw" if enabled else "")
 
 func _set_tool(tool: String) -> void:
+	if busy: return
+	var was_comparing: bool=compare_check.button_pressed
+	var had_stage: bool=_drawing_stage()
 	brush.cancel(); brush.enabled=not tool.is_empty(); brush.erasing=tool=="erase"; dragging=0
 	draw_button.set_pressed_no_signal(tool=="draw")
 	erase_button.set_pressed_no_signal(tool=="erase")
 	if brush.enabled: compare_check.set_pressed_no_signal(false)
 	_update_drawing_controls()
-	await regenerate()
+	# Tool selection changes the canvas and input mode, not the existing mesh.
+	if was_comparing and brush.enabled:
+		await regenerate()
+	elif is_instance_valid(world):
+		for holder: Node3D in world.get_children():
+			holder.position.y=_stage_height(current_plan.settings)
+			var old_ground: Node=holder.get_child(1)
+			holder.remove_child(old_ground); old_ground.queue_free()
+			holder.add_child(_ground(current_plan.settings)); holder.move_child(holder.get_child(-1),1)
+		if had_stage!=_drawing_stage(): focus("all")
 	if brush.enabled: status.text="擦除已启用" if brush.erasing else "画笔已启用"
+	else: status.text="已结束绘制"
 
 func _update_drawing_controls() -> void:
-	var custom: bool = kind=="railing" and (brush.enabled or custom_railing)
-	draw_button.visible=kind=="railing"; preset_button.visible=kind=="railing"
-	erase_button.visible=kind=="railing"; undo_button.visible=kind=="railing"
-	draw_button.text="结束画线" if brush.enabled and not brush.erasing else "画栏杆"
+	var drawable: bool=kind in ["railing","rack"]
+	var custom: bool = drawable and (brush.enabled or custom_path)
+	draw_button.visible=drawable; preset_button.visible=drawable
+	erase_button.visible=drawable; undo_button.visible=drawable
+	draw_button.text="结束画线" if brush.enabled and not brush.erasing else ("画竹架" if kind=="rack" else "画栏杆")
 	erase_button.text="结束擦除" if brush.enabled and brush.erasing else "擦除"
 	undo_button.disabled=edit_history.is_empty()
 	preset_button.disabled=not custom
@@ -211,23 +275,26 @@ func _update_drawing_controls() -> void:
 	help.text=("左键擦除" if brush.erasing else "左键画线")+"  ·  右键 / 中键平移  ·  滚轮缩放  ·  Esc 取消" if brush.enabled else "左键旋转  ·  右键 / 中键平移  ·  滚轮缩放  ·  Esc 退出"
 
 func accept_paths(paths: Array) -> void:
-	edit_history.append({"paths":drawn_paths.duplicate(true),"custom":custom_railing})
+	edit_history.append({"paths":drawn_paths.duplicate(true),"custom":custom_path})
 	if edit_history.size()>20: edit_history.pop_front()
-	drawn_paths=paths; custom_railing=true
+	drawn_paths=paths; custom_path=true
 	_update_drawing_controls()
 	await regenerate(false)
-	status.text="已擦除" if brush.erasing else "已更新栏杆"
+	status.text="已擦除" if brush.erasing else ("已更新竹架" if kind=="rack" else "已更新栏杆")
 
 func undo_edit() -> void:
 	if busy or edit_history.is_empty(): return
 	brush.cancel()
 	var previous: Dictionary = edit_history.pop_back()
-	drawn_paths=previous.paths; custom_railing=previous.custom
+	drawn_paths=previous.paths; custom_path=previous.custom
 	_update_drawing_controls()
 	await regenerate(false)
 	status.text="已撤销上一步"
 
 func _input(event: InputEvent) -> void:
+	if parameter_dragging and event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and not event.pressed:
+		# A release outside the slider must still apply the chosen value.
+		_end_parameter_drag.call_deferred()
 	if is_instance_valid(brush) and brush.handle_input(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -243,6 +310,7 @@ func _notification(what: int) -> void:
 	super._notification(what)
 	if what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT,NOTIFICATION_WM_MOUSE_EXIT] and is_instance_valid(brush):
 		brush.cancel()
+		if parameter_dragging: _end_parameter_drag.call_deferred()
 
 func _resize() -> void:
 	if is_instance_valid(brush): brush.cancel()
@@ -256,24 +324,48 @@ func _named_choice(key: String,title: String,choices: Array[String]) -> void:
 	update.call(slider.value)
 
 func _dirty() -> void:
-	status.text="调整后点击「重新生成」"
+	status.text="参数已修改"
+
+func current_options() -> Dictionary:
+	var options: Dictionary={}
+	for key: String in controls: options[key]=controls[key].value
+	if kind in ["railing","rack"] and custom_path: options.paths=drawn_paths
+	return options
+
+func _finish_generation() -> void:
+	busy=false; generate_button.disabled=false
+	generation_panel.hide(); kind_picker.disabled=false; export_button.disabled=false
+	_update_drawing_controls()
+	draw_button.disabled=false; erase_button.disabled=false
+	if regeneration_pending:
+		regeneration_pending=false
+		var reset: bool=pending_camera_reset; pending_camera_reset=false
+		regenerate.call_deferred(reset)
 
 func regenerate(reset_camera: bool=true) -> void:
-	if busy: return
+	if busy:
+		regeneration_pending=true
+		pending_camera_reset=pending_camera_reset or reset_camera
+		return
+	auto_update.stop()
 	if seed_input.text.strip_edges().is_empty():
 		status.text="请输入文字或数字种子"
 		return
 	brush.cancel()
 	busy=true; dragging=0; generate_button.disabled=true
 	status.text="正在组合构件…"
+	generation_panel.show(); generation_label.text="正在生成竹架…" if kind=="rack" else "正在生成构件…"
+	generation_progress.value=0
+	kind_picker.disabled=true; export_button.disabled=true
+	for button: Button in [draw_button,erase_button,undo_button,preset_button,compare_check]: button.disabled=true
+	# Let the message actually reach the screen before doing any geometry work.
+	await RenderingServer.frame_post_draw
 	await get_tree().process_frame
 	var start: int=Time.get_ticks_usec()
-	var options: Dictionary={}
-	for key: String in controls: options[key]=controls[key].value
-	if kind=="railing" and custom_railing: options.paths=drawn_paths
+	var options: Dictionary=current_options()
 	var data: Dictionary=_plan(options)
 	if data.has("error"):
-		status.text=data.error; busy=false; generate_button.disabled=false
+		status.text=data.error; _finish_generation()
 		return
 	data.comparison=[]
 	var next := Node3D.new()
@@ -298,7 +390,15 @@ func regenerate(reset_camera: bool=true) -> void:
 		holder.position.z=(i-1)*({"tree":8.0,"house":10.0}.get(kind,6.0)) if count == 3 else 0.0
 		holder.position.y=_stage_height(sample.settings)
 		if kind=="house" and count==3: holder.rotation.y=PI*.5
-		holder.add_child(_build(sample))
+		var model: Node3D
+		if kind=="rack":
+			model=await RailingKit.build_async(sample,get_tree(),func(done: int,total: int) -> void:
+				generation_label.text="正在生成竹架 · 绑绳 %d / %d"%[done,total]
+				generation_progress.value=100.0*(i+float(done)/maxi(total,1))/count)
+		else: model=_build(sample)
+		if model==null:
+			holder.free();next.free();return
+		holder.add_child(model)
 		holder.add_child(_ground(sample.settings))
 		if count == 3:
 			var label := Label3D.new()
@@ -315,12 +415,13 @@ func regenerate(reset_camera: bool=true) -> void:
 	if is_instance_valid(world):
 		remove_child(world); world.queue_free()
 	world=next; current_plan=data
+	if custom_path and data.settings.has("paths"): drawn_paths=data.settings.paths.duplicate(true)
 	generation_ms=(Time.get_ticks_usec()-start)/1000.0
 	if reset_camera: focus("all")
 	status.text="已生成 · %.0f 毫秒 · 种子 %s"%[generation_ms,data.seed]
-	statistics.text="%d 根立柱 · %d 段独立围栏"%[data.points.size(),data.runs.size()] if kind=="railing" and custom_railing else "%d 组结构"%count
+	statistics.text="%d 段独立%s"%[data.runs.size(),"竹架" if kind=="rack" else "围栏"] if kind in ["railing","rack"] and custom_path else "%d 组结构"%count
 	_set_wind(wind_check.button_pressed)
-	busy=false; generate_button.disabled=false
+	_finish_generation()
 
 func _plan(options: Dictionary) -> Dictionary:
 	if kind=="tree": return TreeKit.plan(seed_input.text,options)
@@ -340,7 +441,7 @@ func _set_wind(enabled: bool) -> void:
 
 func _ground(p: Dictionary) -> MeshInstance3D:
 	var mesh := PlaneMesh.new()
-	if _drawing_stage(): mesh.size=Vector2.ONE*RailingBrush.EXTENT*2
+	if _drawing_stage(): mesh.size=Vector2.ONE*(RailingBrush.EXTENT*2+(p.width+.4 if kind=="rack" else 0))
 	elif kind=="tree": mesh.size=Vector2.ONE*(p.spread+1)
 	elif kind=="house": mesh.size=Vector2(p.bays*HouseKit.BAY+2,p.depth+p.porch+2.4)
 	else: mesh.size=Vector2(p.length+1.4,maxf(p.width+1.2,p.length*.7))
@@ -357,15 +458,15 @@ func _ground(p: Dictionary) -> MeshInstance3D:
 	return node
 
 func _stage_height(p: Dictionary) -> float:
-	if _drawing_stage(): return absf(p.slope)*RailingBrush.EXTENT
+	if _drawing_stage(): return absf(p.slope)*(RailingBrush.EXTENT+(p.width+.4)*.5 if kind=="rack" else RailingBrush.EXTENT)
 	return 0.0 if kind in ["tree","house"] else absf(p.slope)*(p.length+1.4)*.5
 
 func _drawing_stage() -> bool:
-	return kind=="railing" and is_instance_valid(brush) and (brush.enabled or custom_railing)
+	return kind in ["railing","rack"] and is_instance_valid(brush) and (brush.enabled or custom_path)
 
 func focus(mode: String) -> void:
 	if current_plan.is_empty(): return
-	if kind=="railing" and current_plan.points.is_empty() and mode=="joint": mode="all"
+	if kind in ["railing","rack"] and current_plan.points.is_empty() and mode=="joint": mode="all"
 	if mode == "reverse":
 		yaw+=PI
 		if kind=="house" and joint_view:

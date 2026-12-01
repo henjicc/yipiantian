@@ -78,6 +78,18 @@ func build(plan: RefCounted, obstacles: Dictionary) -> void:
 	_connect(Vector2(mooring.x,mooring.z),"mooring",1.5)
 	var construction=preload("res://layout/island_construction.gd")
 	var trellis: Vector3 = construction.trellis_pose(plan)*Vector3(.9 if plan.construction.trellis.is_empty() else construction.trellis_size(plan).y*.5+.35,0,0)
+	if not plan.construction.trellis_paths.is_empty():
+		var best: float=INF
+		var pose: Transform3D=construction.trellis_pose(plan)
+		for root_data: Dictionary in preload("res://layout/trellis_slots.gd").placements(plan).values():
+			var root_at: Vector3=pose*root_data.position
+			var target:=Vector2(root_at.x,root_at.z)
+			var nearby: Vector2=road.nearest(target)
+			if nearby.distance_to(target)>.65: continue
+			var route: PackedVector2Array=_route_to(nearby)
+			if route.is_empty(): continue
+			var distance: float=_length(route)
+			if distance<best: best=distance;trellis=root_at
 	_connect(Vector2(trellis.x,trellis.z),"trellis",.65)
 	for i: int in plan.fields.size():
 		var field: Dictionary = plan.fields[i]

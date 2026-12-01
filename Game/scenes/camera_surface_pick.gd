@@ -23,17 +23,7 @@ func _visit(node: Node, camera: Camera3D, start: Vector3, end: Vector3) -> Vecto
 		return Vector3.INF
 	var nearest := Vector3.INF
 	if node is GeometryInstance3D and (node.layers & camera.cull_mask) != 0:
-		if node is MeshInstance3D and node.mesh != null:
-			nearest = _mesh_hit(node.mesh, node.global_transform, start, end)
-		elif node is MultiMeshInstance3D and node.multimesh != null and node.multimesh.mesh != null:
-			var count: int = node.multimesh.instance_count
-			if node.multimesh.visible_instance_count >= 0:
-				count = mini(count, node.multimesh.visible_instance_count)
-			for index: int in count:
-				var hit := _mesh_hit(node.multimesh.mesh, node.global_transform * node.multimesh.get_instance_transform(index), start, end)
-				if hit != Vector3.INF:
-					nearest = hit
-					end = hit
+		nearest = geometry_hit(node,start,end)
 	if nearest != Vector3.INF:
 		end = nearest
 	for child: Node in node.get_children():
@@ -43,6 +33,19 @@ func _visit(node: Node, camera: Camera3D, start: Vector3, end: Vector3) -> Vecto
 			end = hit
 	return nearest
 
+func geometry_hit(node: GeometryInstance3D,start: Vector3,end: Vector3) -> Vector3:
+	if node is MeshInstance3D and node.mesh!=null:
+		return _mesh_hit(node.mesh,node.global_transform,start,end)
+	if not node is MultiMeshInstance3D or node.multimesh==null or node.multimesh.mesh==null: return Vector3.INF
+	var inverse: Transform3D=node.global_transform.affine_inverse()
+	if node.get_aabb().intersects_segment(inverse*start,inverse*end)==null: return Vector3.INF
+	var nearest:=Vector3.INF
+	var count: int=node.multimesh.instance_count
+	if node.multimesh.visible_instance_count>=0: count=mini(count,node.multimesh.visible_instance_count)
+	for index: int in count:
+		var hit: Vector3=_mesh_hit(node.multimesh.mesh,node.global_transform*node.multimesh.get_instance_transform(index),start,end)
+		if hit!=Vector3.INF: nearest=hit;end=hit
+	return nearest
 
 func _mesh_hit(mesh: Mesh, pose: Transform3D, start: Vector3, end: Vector3) -> Vector3:
 	if is_zero_approx(pose.basis.determinant()):

@@ -26,15 +26,20 @@ def material(name, color):
 
 bamboo = material('GongbiBambooSkin', (.50, .56, .42))
 node_mat = material('GongbiBambooNode', (.46, .49, .37))
-rope = material('GongbiHempBinding', (.48, .42, .32))
+rope = material('MutedHemp', (.45, .38, .28))
+rope_shader=next(n for n in rope.node_tree.nodes if n.type=='BSDF_PRINCIPLED')
+rope_shader.inputs['Roughness'].default_value=.98
+rope_shader.inputs['Specular IOR Level'].default_value=.04
 cut = material('GongbiBambooCut', (.62, .58, .42))
 ATLAS = OUT / 'bamboo_gongbi_atlas.png'
 image = bpy.data.images.load(str(ATLAS))
 image.pack()
+ROPE_ATLAS = ROOT/'Game/art/environment/procedural_bridge/post_Color_18e92ae5-d11c-4987-81d4-babb51731181.jpg'
+rope_image = bpy.data.images.load(str(ROPE_ATLAS)); rope_image.pack()
 color_factors = {mat.name:list(mat.diffuse_color) for mat in [bamboo,node_mat,rope,cut]}
 for mat in [bamboo, node_mat, rope, cut]:
     bsdf = next(n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    tex = mat.node_tree.nodes.new('ShaderNodeTexImage'); tex.image = image
+    tex = mat.node_tree.nodes.new('ShaderNodeTexImage'); tex.image = rope_image if mat==rope else image
     tint = mat.node_tree.nodes.new('ShaderNodeMixRGB'); tint.blend_type = 'MULTIPLY'
     tint.inputs[0].default_value = 1
     tint.inputs[2].default_value = mat.diffuse_color
@@ -91,17 +96,16 @@ binding = []
 for j in range(4):
     bpy.ops.mesh.primitive_torus_add(major_segments=20, minor_segments=6, location=(0, (j-1.5)*.014, 0), rotation=(math.pi/2,0,0), major_radius=.070, minor_radius=.010)
     obj=bpy.context.object; obj.data.materials.append(rope); binding.append(obj)
-    # Torus U follows the rope around the pole. Sample only the clean upper
-    # part of the rope quadrant; the source's outer background is never used.
+    # The original railing rope strip: U around the torus follows strand length.
     uv=obj.data.uv_layers.active; uv.name='GongbiAtlas'
     for loop in uv.data:
         u,v=loop.uv
-        loop.uv=(.52+.46*u,.30+.17*(1-abs(v*2-1)))
+        loop.uv=(.0135+.0155*(1-abs(v*2-1)),.755+.08*u)
 bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=6, radius=1, location=(0,.014,.075))
 tuck=bpy.context.object; tuck.scale=(.020,.032,.014); tuck.data.materials.append(rope); binding.append(tuck)
 uv=tuck.data.uv_layers.active; uv.name='GongbiAtlas'
 for loop in uv.data:
-    u,v=loop.uv; loop.uv=(.55+.40*u,.32+.12*v)
+    u,v=loop.uv; loop.uv=(.0135+.0155*v,.755+.08*u)
 bpy.ops.object.select_all(action='DESELECT')
 for obj in binding: obj.select_set(True)
 bpy.context.view_layer.objects.active=binding[0]; bpy.ops.object.join()
@@ -112,7 +116,7 @@ for poly in parts['binding'].data.polygons: poly.use_smooth=True
 
 bpy.ops.file.pack_all()
 bpy.ops.wm.save_as_mainfile(filepath=str(SOURCE/'bamboo_modules.blend'))
-report={'blender':bpy.app.version_string,'parts':{},'new_tripo_calls':0,'texture_source':ATLAS.relative_to(ROOT).as_posix(), 'normal_maps':0, 'roughness_maps':0, 'color_factors_linear':color_factors}
+report={'blender':bpy.app.version_string,'parts':{},'new_tripo_calls':0,'texture_source':ATLAS.relative_to(ROOT).as_posix(), 'rope_texture_source':ROPE_ATLAS.relative_to(ROOT).as_posix(), 'normal_maps':0, 'roughness_maps':0, 'color_factors_linear':color_factors}
 for name, obj in parts.items():
     bpy.ops.object.select_all(action='DESELECT'); obj.select_set(True); bpy.context.view_layer.objects.active=obj
     obj.data.calc_loop_triangles()
@@ -140,9 +144,10 @@ for name in parts:
     discard=set()
     for img in doc.get('images',[]):
         payload=shared.image_bytes(doc,binary,img)
-        assert payload == ATLAS.read_bytes(), name
+        source = next((p for p in [ATLAS,ROPE_ATLAS] if p.read_bytes()==payload),None)
+        assert source is not None, name
         discard.add(img.pop('bufferView')); img.pop('mimeType',None)
-        img['uri']=ATLAS.name
+        img['uri']=ATLAS.name if source==ATLAS else '../procedural_bridge/'+ROPE_ATLAS.name
     # Blender's exporter omits this legacy MixRGB multiplier. Preserve the
     # authored source factor explicitly, as in prepare_railing.py.
     for mat in doc['materials']:

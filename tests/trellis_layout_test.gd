@@ -29,12 +29,18 @@ func motion(point: Vector2) -> void:
 	var started: int=Time.get_ticks_usec();root.push_input(event,true)
 	print("TRELLIS_POINTER_US ",Time.get_ticks_usec()-started);await frames()
 
+func wait_commit(builder: Node) -> void:
+	var started: int=Time.get_ticks_msec()
+	while builder.busy:
+		await process_frame
+		if Time.get_ticks_msec()-started>20000: expect(false,"Async trellis completion finishes");return
+
 func _run() -> void:
 	root.size=Vector2i(1600,900)
 	folder=ProjectSettings.globalize_path("res://../.local/verification/trellis-layout-%d"%Time.get_unix_time_from_system())
 	DirAccess.make_dir_recursive_absolute(folder);print("EVIDENCE "+folder)
 	var plan:=Plan.new()
-	plan.apply_construction({"east_land":[],"land":[[-3,5,5,5]],"trellis":[],"bridge":[],"buildings":{"house":[],"kitchen":[]},"flocks":preload("res://layout/flock_layout.gd").initial()})
+	plan.apply_construction({"east_land":[],"land":[[-3,5,5,5]],"trellis":[],"trellis_paths":[],"trellis_bay":1.2,"bridge":[],"buildings":{"house":[],"kitchen":[]},"flocks":preload("res://layout/flock_layout.gd").initial()})
 	scene=load("res://scenes/main.tscn").instantiate();scene.name="FarmExperience";scene.courtyard_plan=plan
 	scene.store=Store.new(folder.path_join("farm"));scene.settings_store=Settings.new(folder.path_join("settings"))
 	scene.clock=func() -> float: return now
@@ -114,14 +120,18 @@ func _run() -> void:
 	var blocker:=FileAccess.open(folder.path_join("blocked"),FileAccess.WRITE);blocker.store_string("file");blocker.close()
 	scene.store.directory=folder.path_join("blocked/child")
 	await click(builder._confirm)
+	await wait_commit(builder)
 	expect(scene.farm_state.snapshot()==original and is_instance_valid(builder.trellis_preview) and builder._status.text.contains("未能保存"),"Failed save preserves original state and retryable preview")
+	var completed_model: int=builder.trellis_preview.structure.get_node("BakedRack").get_instance_id()
 	scene.store.directory=path
 	var started: int=Time.get_ticks_msec()
 	await click(builder._panel.find_child("Finish",true,false))
+	await wait_commit(builder)
 	print("TRELLIS_FINISH_INPUT_MS ",Time.get_ticks_msec()-started)
 	expect(not builder.active and scene.farm_state.snapshot().layout==wanted,"Finish saves and exits construction")
 	expect(scene.get_instance_id()==scene_id and scene.get_node("Environment/MainHouse").get_instance_id()==house_id,"Save retains scene and unrelated house")
 	expect(scene.get_node("Environment/EntranceTrellis").get_instance_id()==instance,"Save adopts displayed structure")
+	expect(scene.get_node("Environment/EntranceTrellis/BakedRack").get_instance_id()==completed_model,"Save retry adopts completed geometry without rebuilding")
 	expect(lamp.visible and lamp.position.is_equal_approx(scene.courtyard_plan.slots.hanging_03),"Confirmed lantern adopts new hook")
 	expect(flower.visible and flower.global_position.distance_to(flower_pose.origin)>2,"Confirmed flowers retain displayed position")
 	await shot("03-completed")
@@ -154,7 +164,7 @@ func _run() -> void:
 	scene=load("res://scenes/main.tscn").instantiate();scene.name="FarmExperience"
 	scene.store=Store.new(path);scene.settings_store=Settings.new(folder.path_join("settings"));scene.clock=func() -> float: return now
 	root.add_child(scene);current_scene=scene;await frames(8)
-	expect(scene.courtyard_plan.snapshot()==final_plan,"Reopen retains translated and rotated trellis parameters")
+	expect(Construction.trellis_pose(scene.courtyard_plan).is_equal_approx(Construction.trellis_pose(Plan.from_snapshot(final_plan))),"Reopen retains translated and rotated trellis parameters")
 	expect(scene.decoration_layout._instances.lantern.global_transform.is_equal_approx(final_lamp),"Reopen retains lantern world pose")
 	expect(scene.get_node("Environment/Flowers0_0").global_transform.is_equal_approx(final_flower),"Reopen retains flower world pose")
 	scene._begin_construction("trellis");await create_timer(1).timeout
@@ -176,7 +186,7 @@ func finish_while_checking(builder: Node) -> void:
 	print("TRELLIS_PENDING_FINISH_MS ",Time.get_ticks_msec()-started)
 	expect(not builder.active and scene.farm_state.snapshot().layout==wanted,"Pending finish saves and exits without a second click")
 	scene.focus_detail.set_quality("high")
-	for mesh: MeshInstance3D in scene.get_node("Environment/EntranceTrellis").find_children("*","MeshInstance3D",true,false):
+	for mesh: GeometryInstance3D in scene.get_node("Environment/EntranceTrellis").find_children("*","GeometryInstance3D",true,false):
 		expect(mesh.gi_mode==GeometryInstance3D.GI_MODE_STATIC,"Accepted trellis joins high-quality indirect lighting")
 	scene.atmosphere.set_preview_hour(22);await frames(10)
 	var lamp: Node3D=scene.decoration_layout._instances.lantern

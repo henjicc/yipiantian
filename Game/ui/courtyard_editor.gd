@@ -85,7 +85,7 @@ func _ready() -> void:
 	controls.add_child(_preset)
 	_fence=OptionButton.new()
 	_fence.name="FenceStyle"
-	for label: String in ["双横竹栏","交叉竹栏","细竹篱"]: _fence.add_item(label)
+	for label: String in ["双横木栏","交叉木栏","细木栅栏"]: _fence.add_item(label)
 	_fence.item_selected.connect(_change_fence)
 	controls.add_child(_fence)
 	_fence_preview=FencePreview.new()

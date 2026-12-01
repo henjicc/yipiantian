@@ -17,6 +17,8 @@ var _land_support: Dictionary={}
 var _land_island: int=0
 const FieldPreview=preload("res://presentation/field_layout_preview.gd")
 const TrellisPreview=preload("res://presentation/trellis_layout_preview.gd")
+const RackEdit=preload("res://scenes/procedural_lab/railing_edit.gd")
+const RackFitter=preload("res://scenes/procedural_lab/railing_path.gd")
 const BuildingPreview=preload("res://presentation/building_layout_preview.gd")
 const FlockPreview=preload("res://presentation/flock_layout_preview.gd")
 var flock_preview: FlockPreview
@@ -59,9 +61,15 @@ var _decoration_remove: Button
 var _decoration_snap: CheckButton
 var field_preview: FieldPreview
 var trellis_preview: TrellisPreview
-var _trellis_actions: HBoxContainer
+var _trellis_actions: VBoxContainer
 var _trellis_snap: CheckButton
 var _trellis_gesture: String=""
+var _trellis_mode: String="move"
+var _trellis_buttons: Dictionary={}
+var _trellis_stroke: Array=[]
+var _trellis_base: Array=[]
+var _trellis_message: String=""
+var _trellis_last_preview_ms: int=0
 var selected_field: int=0
 var _new_field: bool=false
 var _field_gesture: String=""
@@ -122,7 +130,7 @@ func _ready() -> void:
 	choices=Choices.new();content.add_child(choices);_tools=choices.items
 	choices.item_selected.connect(choose)
 	choices.category_selected.connect(func(_category: String) -> void: choose(""))
-	for entry: Array in [["columns","田块列数",2,8,1],["rows","田块行数",2,8,1],["length","架长",2,6,.1],["width","架宽",.8,2,.1],["height","架高",1.6,3,.1],["bridge_width","桥宽",.8,1.8,.1],["bridge_rail_height","栏高",.35,1.2,.05],["count","鸭子数量",0,12,1],["radius","笔刷半径",.3,3,.1],["density","疏密（1–3）",1,3,1]]:
+	for entry: Array in [["columns","田块列数",2,8,1],["rows","田块行数",2,8,1],["length","架长",2,6,.1],["width","架宽",.8,2,.1],["height","架高",1.6,3,.1],["bay","开间",.8,1.8,.05],["bridge_width","桥宽",.8,1.8,.1],["bridge_rail_height","栏高",.35,1.2,.05],["count","鸭子数量",0,12,1],["radius","笔刷半径",.3,3,.1],["density","疏密（1–3）",1,3,1]]:
 		var row:=HBoxContainer.new();content.add_child(row);_rows[entry[0]]=row
 		var label:=Label.new();label.text=entry[1];label.size_flags_horizontal=Control.SIZE_EXPAND_FILL;row.add_child(label)
 		var spin:=SpinBox.new();spin.name=entry[0];spin.min_value=entry[2];spin.max_value=entry[3];spin.step=entry[4];spin.custom_minimum_size.x=106
@@ -151,7 +159,11 @@ func _ready() -> void:
 	_button(_field_actions,"添田",func() -> void: _field_action("new")).name="AddField"
 	_button(_field_actions,"旋转",func() -> void: _field_action("rotate")).name="RotateField"
 	_button(_field_actions,"移除",func() -> void: _field_action("remove")).name="RemoveField"
-	_trellis_actions=HBoxContainer.new();content.add_child(_trellis_actions)
+	_trellis_actions=VBoxContainer.new();content.add_child(_trellis_actions)
+	var rack_modes:=HBoxContainer.new();_trellis_actions.add_child(rack_modes)
+	for mode: String in ["move","draw","erase"]:
+		var button: Button=_button(rack_modes,{"move":"移动","draw":"画竹架","erase":"擦除"}[mode],_select_trellis_mode.bind(mode))
+		button.toggle_mode=true;button.button_pressed=mode==_trellis_mode;_trellis_buttons[mode]=button
 	_button(_trellis_actions,"旋转",_rotate_trellis).name="RotateTrellis"
 	_trellis_snap=CheckButton.new();_trellis_snap.text="吸附格子";_trellis_snap.button_pressed=true;_trellis_actions.add_child(_trellis_snap)
 	_bridge_style_row=HBoxContainer.new();content.add_child(_bridge_style_row)
@@ -214,11 +226,12 @@ func choose(id: String) -> void:
 	_clear_preview()
 	_new_field=false;_field_gesture=""
 	tool=id;draft=main.farm_state.snapshot().layout;_start=Vector2.INF;_drag_snapshot={};_last_cell=Vector2.INF
+	_panel.offset_top=28 if id=="trellis" else 104
 	_pending_land=Vector2.INF;_brush_last=Vector2.INF;_brush_message="";_plant_message="";_plant_last=Vector2.INF;_plant_selected.clear()
 	choices.select_item(id);choices.present(main.decoration_state.snapshot(),busy)
 	_land_actions.visible=id=="land"
 	if id=="land": _land_support={0:LandSupport.capture(main,0),1:LandSupport.capture(main,1)}
-	for key: String in _rows: _rows[key].visible=(id=="trellis" and key in ["length","width","height"]) or (id=="bridge" and key in ["bridge_width","bridge_rail_height"]) or (id in Flocks.TOOLS and key=="count") or (id=="fields" and key in ["columns","rows"]) or (id in Plants.KINDS and key in ["radius","density"])
+	for key: String in _rows: _rows[key].visible=(id=="trellis" and key in ["length","width","height","bay"] and (key!="length" or draft.construction.trellis_paths.is_empty())) or (id=="bridge" and key in ["bridge_width","bridge_rail_height"]) or (id in Flocks.TOOLS and key=="count") or (id=="fields" and key in ["columns","rows"]) or (id in Plants.KINDS and key in ["radius","density"])
 	_route_actions.visible=id in Routes.KINDS;_route_buttons.gate.visible=id=="fence"
 	_route_index=-1;_route_message=""
 	if id=="road" and _route_mode=="gate": _select_route_mode("draw")
@@ -237,6 +250,7 @@ func choose(id: String) -> void:
 	_sync_field_controls()
 	var size: Vector3=Construction.trellis_size(main.courtyard_plan)
 	_values.length.set_value_no_signal(size.x);_values.width.set_value_no_signal(size.y);_values.height.set_value_no_signal(size.z)
+	_values.bay.set_value_no_signal(draft.construction.trellis_bay)
 	if id in Flocks.TOOLS:
 		var kind: String=Flocks.TOOLS[id]
 		_rows.count.get_child(0).text=Flocks.SPECIES[kind].name+"数量"
@@ -258,6 +272,12 @@ func _select_land_mode(erase: bool) -> void:
 func _select_route_mode(mode: String) -> void:
 	_focus_lost();_route_mode=mode;_route_message=""
 	for key: String in _route_buttons: _route_buttons[key].button_pressed=key==mode
+
+func _select_trellis_mode(mode: String) -> void:
+	if busy: return
+	_focus_lost();_trellis_mode=mode;_trellis_message=""
+	for key: String in _trellis_buttons: _trellis_buttons[key].button_pressed=key==mode
+	_refresh()
 
 func _press_route(point: Vector2) -> void:
 	_route_index=-1;_route_message=""
@@ -430,6 +450,7 @@ func _parameter_changed(_value: float) -> void:
 		var parameters: Array=Construction.trellis_parameters(plan if plan!=null else main.courtyard_plan)
 		parameters[0]=_values.length.value;parameters[1]=_values.width.value;parameters[2]=_values.height.value
 		draft.construction.trellis=parameters
+		draft.construction.trellis_bay=_values.bay.value
 	elif tool=="bridge":
 		var parameters: Array=Construction.bridge_parameters(Plan.from_snapshot(draft))
 		parameters[4]=_values.bridge_width.value;parameters[5]=_bridge_style.selected;parameters[6]=_values.bridge_rail_height.value
@@ -569,6 +590,7 @@ func _focus_lost() -> void:
 		if _is_decoration():
 			main.decoration_layout.cancel_preview();main.decoration_layout.select_item(tool);return
 		if not _drag_snapshot.is_empty(): draft=_drag_snapshot;_drag_snapshot={}
+		_trellis_stroke.clear();_trellis_base.clear()
 		_start=Vector2.INF;_pan=Vector2.INF;_pending_land=Vector2.INF;_last_cell=Vector2.INF;_refresh()
 
 func _process(_delta: float) -> void:
@@ -643,7 +665,9 @@ func handle(event: InputEvent) -> void:
 		elif event.button_index==MOUSE_BUTTON_LEFT:
 			if event.pressed: _press(event.position)
 			else:
-				if _start!=Vector2.INF: _drag(event.position)
+				if _start!=Vector2.INF:
+					if tool=="trellis" and _trellis_mode in ["draw","erase"]: _draw_trellis(world_point(event.position),true)
+					else: _drag(event.position)
 				if tool=="land": _flush_land()
 				_start=Vector2.INF;_drag_snapshot={}
 	elif event is InputEventMouseMotion:
@@ -698,27 +722,43 @@ func _press(screen: Vector2) -> void:
 			if distance<nearest: nearest=distance;_bridge_end=i
 		if _bridge_end<0:
 			var structure: Node3D=bridge_preview.structure if is_instance_valid(bridge_preview) else main.get_node("Environment").get_bridge()
-			var hit: MeshInstance3D=main.decoration_layout.environment_surface_at(screen,structure)
+			var hit: GeometryInstance3D=main.decoration_layout.environment_surface_at(screen,structure)
 			if hit==null or not structure.is_ancestor_of(hit): return
 	elif tool=="trellis":
 		var plan: RefCounted=Plan.from_snapshot(draft)
 		if plan==null: return
+		if _trellis_mode in ["draw","erase"]:
+			_start=point;_drag_snapshot=draft.duplicate(true)
+			_trellis_base=Construction.trellis_runs(plan).duplicate(true)
+			var local: Vector2=_rack_local(point,plan)
+			if _trellis_mode=="draw" and plan.construction.trellis_paths.is_empty():
+				var near_end: bool=false
+				for end: Array in [_trellis_base[0].points[0],_trellis_base[0].points[-1]]:
+					if RackEdit.v(end).distance_to(local)<RackEdit.SNAP: near_end=true
+				if not near_end: _trellis_base=[]
+			_trellis_stroke=[[local.x,local.y]]
+			_trellis_message=""
+			return
 		var pose: Transform3D=Construction.trellis_pose(plan)
 		var size: Vector3=Construction.trellis_size(plan)
 		_trellis_gesture="move"
-		if main.camera.unproject_position(pose*Vector3(0,.08,size.x*.5)).distance_to(screen)<18: _trellis_gesture="resize"
+		if plan.construction.trellis_paths.is_empty() and main.camera.unproject_position(pose*Vector3(0,.08,size.x*.5)).distance_to(screen)<18: _trellis_gesture="resize"
 		elif main.camera.unproject_position(pose*Vector3(size.y*.5+.65,.08,0)).distance_to(screen)<18: _trellis_gesture="rotate"
-		elif not Geometry2D.is_point_in_polygon(point,Construction.trellis_footprint(plan)):
-			var structure: Node3D=trellis_preview.structure if is_instance_valid(trellis_preview) else main.get_node("Environment/EntranceTrellis")
-			var hit: MeshInstance3D=main.decoration_layout.environment_surface_at(screen,structure)
-			if hit==null or not structure.is_ancestor_of(hit): return
+		else:
+			var inside: bool=false
+			for piece: PackedVector2Array in Construction.trellis_footprints(plan):
+				if Geometry2D.is_point_in_polygon(point,piece): inside=true;break
+			if not inside:
+				var structure: Node3D=trellis_preview.structure if is_instance_valid(trellis_preview) else main.get_node("Environment/EntranceTrellis")
+				var hit: GeometryInstance3D=main.decoration_layout.environment_surface_at(screen,structure)
+				if hit==null or not structure.is_ancestor_of(hit): return
 	elif Buildings.BASE.has(tool):
 		var plan: RefCounted=Plan.from_snapshot(draft)
 		if plan==null: return
 		_building_gesture="move"
 		if main.camera.unproject_position(_building_handle(plan)).distance_to(screen)<18: _building_gesture="rotate"
 		else:
-			var hit: MeshInstance3D=main.decoration_layout.environment_surface_at(screen)
+			var hit: GeometryInstance3D=main.decoration_layout.environment_surface_at(screen)
 			var selected: bool=false
 			if hit!=null:
 				for member: Node3D in main.get_node("Environment").building_contact_sources(tool):
@@ -744,6 +784,8 @@ func _press(screen: Vector2) -> void:
 func _drag(screen: Vector2) -> void:
 	var point: Vector2=world_point(screen)
 	if not point.is_finite(): return
+	if tool=="trellis" and _trellis_mode in ["draw","erase"]:
+		_draw_trellis(point);return
 	if tool in Routes.KINDS:
 		if _route_mode=="draw": _draw_route(point)
 		return
@@ -815,6 +857,45 @@ func _drag(screen: Vector2) -> void:
 			draft.construction.bridge=[ends[0].x,ends[0].z,ends[1].x,ends[1].z,_values.bridge_width.value,_bridge_style.selected,_values.bridge_rail_height.value]
 	_refresh()
 
+func _rack_local(world: Vector2,plan: RefCounted) -> Vector2:
+	var at: Vector3=Construction.trellis_pose(plan).affine_inverse()*Vector3(world.x,plan.anchors.trellis.y,world.y)
+	return Vector2(at.x,at.z)
+
+func _draw_trellis(world: Vector2,final: bool=false) -> void:
+	if not world.is_finite(): return
+	var plan: RefCounted=Plan.from_snapshot(_drag_snapshot)
+	if plan==null: return
+	var at: Vector2=_rack_local(world,plan)
+	if _trellis_stroke.is_empty() or RackEdit.v(_trellis_stroke[-1]).distance_to(at)>=.10: _trellis_stroke.append([at.x,at.y])
+	elif not final: return
+	if not final and Time.get_ticks_msec()-_trellis_last_preview_ms<180: return
+	_trellis_last_preview_ms=Time.get_ticks_msec()
+	var paths: Array=[]
+	if _trellis_mode=="draw":
+		var result: Dictionary=RackEdit.draw(_trellis_base,_trellis_stroke,plan.construction.trellis_bay,"rack",Construction.trellis_size(plan).y-.32,true)
+		if result.has("error"):
+			_trellis_message=result.error;_status.text=_trellis_message;return
+		paths=result.paths
+	else:
+		paths=RackEdit.erase(_trellis_base,_trellis_stroke)
+		if paths.is_empty():
+			_trellis_message="请至少保留一段竹架。";_status.text=_trellis_message;return
+		var error: String=RackEdit.validate(paths,plan.construction.trellis_bay)
+		if not error.is_empty():
+			_trellis_message=error;_status.text=_trellis_message;return
+		for path: Dictionary in paths:
+			var fitted: Dictionary=RackFitter.constrain(RackEdit.vectors(path.points),path.closed,plan.construction.trellis_bay,"rack",Construction.trellis_size(plan).y-.32)
+			if fitted.has("error"):
+				_trellis_message=fitted.error;_status.text=_trellis_message;return
+			if fitted.get("adjusted",false):
+				path.points=[]
+				for p: Vector2 in fitted.points: path.points.append([p.x,p.y])
+				path.closed=fitted.closed
+	draft.construction.trellis_paths=paths
+	_trellis_message=""
+	_rows.length.hide()
+	_refresh()
+
 func issue() -> String:
 	if candidate==null:
 		if tool in Routes.KINDS: return "线路超出可布置范围或数量上限，请缩短后再试。"
@@ -857,6 +938,7 @@ func issue() -> String:
 	var flock_issue: String=Construction.Flocks.terrain_issue(candidate)
 	if not flock_issue.is_empty(): return flock_issue
 	if tool=="trellis" and is_instance_valid(trellis_preview):
+		if not _trellis_message.is_empty(): return _trellis_message
 		if not trellis_preview.message.is_empty(): return trellis_preview.message
 		if trellis_preview.pending: return "正在校对架旁通路…"
 
@@ -903,7 +985,7 @@ func _refresh() -> void:
 	var message: String=issue()
 	_confirm.disabled=busy or not message.is_empty() or draft==main.farm_state.snapshot().layout
 	_undo.disabled=busy or not _has_undo()
-	_status.text=message if not message.is_empty() else {"fields":"拖动田块移动，圆点调整大小与方向。","land":"沿岸拖动缩地，保留已有内容。" if _land_erase else "沿岸拖动添地，景物随岸线调整。","trellis":"拖动菜架移动；圆点调长度和方向。"}.get(tool,"")
+	_status.text=message if not message.is_empty() else {"fields":"拖动田块移动，圆点调整大小与方向。","land":"沿岸拖动缩地，保留已有内容。" if _land_erase else "沿岸拖动添地，景物随岸线调整。"}.get(tool,"")
 	if tool in Routes.KINDS and message.is_empty():
 		_status.text=_route_message
 	if tool=="land" and not _brush_message.is_empty(): _status.text=_brush_message
@@ -980,8 +1062,8 @@ func _render_preview(valid: bool) -> void:
 	elif tool=="trellis":
 		var pose: Transform3D=Construction.trellis_pose(plan)
 		var size: Vector3=Construction.trellis_size(plan)
-		_outline(Construction.trellis_footprint(plan),plan.anchors.trellis.y+.06,tint,false)
-		_handle(pose*Vector3(0,.08,size.x*.5),tint)
+		for piece: PackedVector2Array in Construction.trellis_footprints(plan): _outline(piece,plan.anchors.trellis.y+.06,tint,false)
+		if plan.construction.trellis_paths.is_empty(): _handle(pose*Vector3(0,.08,size.x*.5),tint)
 		_handle(pose*Vector3(size.y*.5+.65,.08,0),tint)
 
 func _building_handle(plan: RefCounted) -> Vector3:
@@ -1034,7 +1116,7 @@ func _rotate_trellis() -> void:
 func _trellis_checked() -> void:
 	if not active or tool!="trellis": return
 	var message: String=issue()
-	_status.text=message if not message.is_empty() else "拖动菜架移动，圆点调整长度和方向。"
+	_status.text=message
 	_confirm.disabled=busy or not message.is_empty() or draft==main.farm_state.snapshot().layout
 	_render_preview(message.is_empty())
 

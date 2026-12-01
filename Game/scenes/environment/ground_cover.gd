@@ -16,7 +16,7 @@ func build(courtyard: Node3D) -> void:
 	_build_trellis_bed(courtyard.plan)
 	_build_foundation_contacts(courtyard.plan)
 	for key: String in ["MainHouse","Kitchen","EntranceTrellis"]:
-		_exclusions.append(Space.footprint(courtyard.get_node(key),courtyard.plan.ground_height-.13,courtyard.plan.ground_height+.57))
+		_exclusions.append((PackedVector2Array() if not courtyard.plan.construction.trellis_paths.is_empty() else preload("res://layout/island_construction.gd").trellis_bed_footprint(courtyard.plan)) if key=="EntranceTrellis" else Space.footprint(courtyard.get_node(key),courtyard.plan.ground_height-.13,courtyard.plan.ground_height+.57))
 	# The veranda is a module, but it uses the same plan anchor as its apron.
 	var porch := PackedVector2Array()
 	var porch_pose := Transform3D(Basis(Vector3.UP,deg_to_rad(courtyard.plan.angles.veranda)),courtyard.plan.anchors.veranda)
@@ -27,6 +27,7 @@ func build(courtyard: Node3D) -> void:
 	for key: String in ["SidePorchDryingRack","YardFirewood"]:
 		_exclusions.append(Space.footprint(courtyard.get_node("LivingDetails/"+key),courtyard.plan.ground_height-.13,courtyard.plan.ground_height+.57))
 	_exclusions.append(Space.footprint(courtyard.get_bridge(),courtyard.plan.ground_height-.08,courtyard.plan.ground_height+.75))
+	if not courtyard.plan.construction.trellis_paths.is_empty(): _exclusions.append_array(preload("res://layout/island_construction.gd").trellis_bed_footprints(courtyard.plan))
 	var soil_gradient := Gradient.new()
 	soil_gradient.colors = PackedColorArray([Color(.33,.28,.16,.52),Color(.40,.36,.20,0)])
 	var root_soil := GradientTexture2D.new()
@@ -145,8 +146,13 @@ static func grass_cells(polygons: Array) -> Dictionary:
 	# Grass caches use one metre cells, independently of the half metre placement grid.
 	var result: Dictionary={}
 	for polygon: PackedVector2Array in polygons:
-		for cell: Vector2i in IslandSpace.covered_cells(polygon):
-			result[Vector2i(floori(cell.x*IslandSpace.CELL),floori(cell.y*IslandSpace.CELL))]=true
+		if polygon.size()<3: continue
+		var bounds:=Rect2(polygon[0],Vector2.ZERO)
+		for point: Vector2 in polygon: bounds=bounds.expand(point)
+		bounds=bounds.grow(.15)
+		for z: int in range(floori(bounds.position.y),ceili(bounds.end.y)):
+			for x: int in range(floori(bounds.position.x),ceili(bounds.end.x)):
+				result[Vector2i(x,z)]=true
 	return result
 
 func update_tiles(plan: RefCounted, expansion_only: bool, changed: Dictionary={}) -> void:
@@ -161,7 +167,7 @@ func update_tiles(plan: RefCounted, expansion_only: bool, changed: Dictionary={}
 	for index: int in plan.fields.size(): fields.append(plan.field_polygon(index,.07))
 	fields.append_array(plan.route_footprints().values())
 	fields.append_array(_exclusions)
-	if not plan.construction.trellis.is_empty(): fields.append(preload("res://layout/island_construction.gd").trellis_footprint(plan))
+	if not plan.construction.trellis.is_empty(): fields.append_array(preload("res://layout/island_construction.gd").trellis_bed_footprints(plan))
 	fields.append_array(object_footprints)
 	for id: String in plan.slots:
 		if not id.begins_with("ground"): continue
@@ -220,6 +226,8 @@ func update_tiles(plan: RefCounted, expansion_only: bool, changed: Dictionary={}
 static func _clear_planting(point: Vector2, fields: Array[PackedVector2Array], routes: Array[PackedVector2Array]) -> bool:
 	for field: PackedVector2Array in fields:
 		if Geometry2D.is_point_in_polygon(point,field): return false
+		for i: int in field.size():
+			if Geometry2D.get_closest_point_to_segment(point,field[i],field[(i+1)%field.size()]).distance_to(point)<.12: return false
 	for segment: PackedVector2Array in routes:
 		if Geometry2D.get_closest_point_to_segment(point,segment[0],segment[1]).distance_to(point)<.23: return false
 	return true
@@ -253,27 +261,31 @@ func _build_foundation_contacts(plan: RefCounted) -> void:
 		add_child(decal)
 
 func _build_trellis_bed(plan: RefCounted) -> void:
-	# Physical space for the requested future climbing crop area; no fake crop state.
+	# Thin soil ribbons follow the same final bays as the bamboo frames.
 	var surface := SurfaceTool.new()
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for row: int in 48:
-		for col: int in 12:
-			for offset: Vector2i in [Vector2i(0,0),Vector2i(1,0),Vector2i(1,1),Vector2i(0,0),Vector2i(1,1),Vector2i(0,1)]:
-				var uv := Vector2((col+offset.x)/12.0,(row+offset.y)/48.0)
-				var edge: float = minf(minf(uv.x,1-uv.x)*1.25,minf(uv.y,1-uv.y)*4.65)
-				var dirt: float = smoothstep(0.0,.20,edge)
-				var p := Vector3((uv.x-.5)*1.25,.004+dirt*.045,(uv.y-.5)*4.65)
-				surface.set_color(Color(dirt,0,0))
-				surface.set_uv(uv)
-				surface.add_vertex(p)
+	var construction=preload("res://layout/island_construction.gd")
+	var width: float=construction.trellis_size(plan).y+.08
+	for run: Dictionary in construction.trellis_runs(plan):
+		for i: int in (run.points.size() if run.closed else run.points.size()-1):
+			var a:=Vector2(run.points[i][0],run.points[i][1])
+			var b:=Vector2(run.points[(i+1)%run.points.size()][0],run.points[(i+1)%run.points.size()][1])
+			var across:=Vector2(-(b-a).y,(b-a).x).normalized()
+			for lane: int in 2:
+				var left: float=(-.5+float(lane)*.5)*width
+				var right: float=left+width*.5
+				var corners: Array[Vector2]=[a+across*left,b+across*left,b+across*right,a+across*right]
+				for index: int in [0,1,2,0,2,3]:
+					var p: Vector2=corners[index]
+					var center: bool=(lane==0 and index in [2,3]) or (lane==1 and index in [0,1])
+					surface.set_color(Color(.9 if center else .15,0,0))
+					surface.set_uv(p*.5)
+					surface.add_vertex(Vector3(p.x,.045 if center else .005,p.y))
 	surface.generate_normals()
 	var bed := MeshInstance3D.new()
 	bed.name = "ClimbingBed"
 	bed.mesh = surface.commit()
-	var size: Vector3=preload("res://layout/island_construction.gd").trellis_size(plan)
-	bed.scale=Vector3(size.y/1.25,1,size.x/4.65)
-	bed.position = plan.anchors.trellis
-	bed.rotation.y = deg_to_rad(plan.angles.trellis-90.0)
+	bed.transform=construction.trellis_pose(plan)
 	var soil := ShaderMaterial.new()
 	soil.shader = preload("res://scenes/environment/soil.gdshader")
 	soil.set_shader_parameter("loam_albedo",preload("res://art/environment/soil/loam_baked_albedo.png"))

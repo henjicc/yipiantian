@@ -83,10 +83,14 @@ func cell_ids(field_id: String) -> Array[String]:
 	return result
 
 func trellis_retains_crops(plan: RefCounted) -> bool:
+	return trellis_removed_crops(plan).is_empty()
+
+func trellis_removed_crops(plan: RefCounted) -> Array[String]:
 	var slots: Dictionary=Trellis.slots(plan)
+	var removed: Array[String]=[]
 	for id: String in _data.fields[Trellis.FIELD_ID].cells:
-		if not slots.has(id) and not _data.fields[Trellis.FIELD_ID].cells[id].crop_id.is_empty(): return false
-	return true
+		if not slots.has(id) and not _data.fields[Trellis.FIELD_ID].cells[id].crop_id.is_empty(): removed.append(id)
+	return removed
 
 func apply_layout(layout: Dictionary, now_utc_seconds: float) -> Dictionary:
 	if not _valid_time(now_utc_seconds): return _result(false,"invalid_time")
@@ -122,6 +126,9 @@ func restore_snapshot(data: Dictionary) -> bool:
 		return false
 	_data = data.duplicate(true)
 	_data.layout = Plan.from_snapshot(data.layout).snapshot()
+	for field_id: String in _data.fields:
+		for cell_id: String in _data.fields[field_id].cells:
+			_data.fields[field_id].cells[cell_id].harvests=int(_data.fields[field_id].cells[cell_id].harvests)
 	for id: String in _data.animals:
 		for field: String in ["preference","visits","shared","revision"]: _data.animals[id][field]=int(_data.animals[id][field])
 	for crop_id: String in Crops.crop_ids():
@@ -202,10 +209,10 @@ func get_cell(field_id: String, cell_id: String) -> Dictionary:
 	cell["remaining_seconds"] = 0.0
 	cell["stage"] = "empty"
 	if not cell.crop_id.is_empty():
-		var duration: float = Crops.definition(cell.crop_id).duration_seconds
+		var duration: float = _cycle_duration(cell)
 		cell.progress = cell.growth_seconds / duration
 		cell.remaining_seconds = duration - cell.growth_seconds
-		cell.stage = "mature" if cell.progress >= 1.0 else ("young" if cell.progress >= Crops.YOUNG_PROGRESS else "sprout")
+		cell.stage = "mature" if cell.progress >= 1.0 else ("regrowing" if cell.harvests>0 else ("young" if cell.progress >= Crops.YOUNG_PROGRESS else "sprout"))
 	return cell
 
 
@@ -231,7 +238,7 @@ func mature_all_crops(now_utc_seconds: float) -> Dictionary:
 	for field_id: String in _data.fields:
 		for cell: Dictionary in _data.fields[field_id].cells.values():
 			if cell.crop_id.is_empty(): continue
-			cell.growth_seconds = Crops.definition(cell.crop_id).duration_seconds
+			cell.growth_seconds = _cycle_duration(cell)
 			if not changed.has(field_id): changed.append(field_id)
 	return _result(true, "", changed)
 
@@ -276,7 +283,7 @@ func _act(action: String, field_id: String, cell_id: String, crop_id: String, no
 	elif field.crop_id.is_empty():
 		return _result(false, "empty")
 	else:
-		var duration: float = Crops.definition(field.crop_id).duration_seconds
+		var duration: float = _cycle_duration(field)
 		if action == "water":
 			if field.growth_seconds >= duration:
 				return _result(false, "mature")
@@ -292,7 +299,12 @@ func _act(action: String, field_id: String, cell_id: String, crop_id: String, no
 				return _result(false, "harvest_limit")
 			candidate.harvested[reward_crop] += 1
 			candidate.inventory[reward_crop] += 1
-			candidate.fields[field_id].cells[cell_id] = _empty_cell(field.last_settled_utc_seconds)
+			if field_id==Trellis.FIELD_ID and field.harvests<2:
+				field.harvests+=1
+				field.growth_seconds=0.0
+				field.watered=false
+			else:
+				candidate.fields[field_id].cells[cell_id] = _empty_cell(field.last_settled_utc_seconds)
 	if not changed.has(field_id):
 		changed.append(field_id)
 	_data = candidate
@@ -311,7 +323,7 @@ func _settle_data(data: Dictionary, now_utc_seconds: float, visual_changes: Arra
 				continue
 			var elapsed: float = now_utc_seconds - cell.last_settled_utc_seconds
 			if not cell.crop_id.is_empty():
-				var duration: float = Crops.definition(cell.crop_id).duration_seconds
+				var duration: float = _cycle_duration(cell)
 				var before: int = int(cell.growth_seconds >= duration * Crops.YOUNG_PROGRESS) + int(cell.growth_seconds >= duration)
 				cell.growth_seconds = minf(duration, cell.growth_seconds + elapsed)
 				var after: int = int(cell.growth_seconds >= duration * Crops.YOUNG_PROGRESS) + int(cell.growth_seconds >= duration)
@@ -330,7 +342,11 @@ func _set_initial_crop(field_id: String, crop_id: String, progress: float) -> vo
 
 
 static func _empty_cell(now_utc_seconds: float) -> Dictionary:
-	return {"crop_id": "", "growth_seconds": 0.0, "last_settled_utc_seconds": now_utc_seconds, "watered": false, "ground":"ready"}
+	return {"crop_id": "", "growth_seconds": 0.0, "last_settled_utc_seconds": now_utc_seconds, "watered": false, "ground":"ready", "harvests":0}
+
+static func _cycle_duration(cell: Dictionary) -> float:
+	var rule: Dictionary=Crops.definition(cell.crop_id)
+	return rule.regrowth_seconds if cell.harvests>0 else rule.duration_seconds
 
 
 static func _result(ok: bool, reason: String, changed: Array[String] = [], reward_crop: String = "") -> Dictionary:
@@ -380,13 +396,15 @@ static func _valid_snapshot(data: Dictionary) -> bool:
 				return false
 			var cell: Dictionary=field.cells[cell_id]
 			if field_id==Trellis.FIELD_ID and cell.ground!="ready": return false
+			if field_id!=Trellis.FIELD_ID and cell.harvests!=0: return false
 			if not cell.crop_id.is_empty() and not Crops.supports(cell.crop_id,field_id==Trellis.FIELD_ID): return false
 	return true
 
 
 static func valid_cell_snapshot(field: Dictionary) -> bool:
-	if field.size() != 5 or not field.get("crop_id") is String or not field.get("watered") is bool:
+	if field.size() != 6 or not field.get("crop_id") is String or not field.get("watered") is bool:
 		return false
+	if not _is_number(field.get("harvests")) or field.harvests<0 or field.harvests>2 or floorf(field.harvests)!=field.harvests: return false
 	if field.get("ground") not in ["ready","rough","weedy"]: return false
 	if field.ground!="ready" and not field.crop_id.is_empty(): return false
 	var growth: Variant = field.get("growth_seconds")
@@ -394,13 +412,13 @@ static func valid_cell_snapshot(field: Dictionary) -> bool:
 	if not _is_number(growth) or float(growth) < 0.0 or not _is_number(baseline) or not _valid_time(float(baseline)):
 		return false
 	if field.crop_id.is_empty():
-		if float(growth) != 0.0 or field.watered:
+		if float(growth) != 0.0 or field.watered or field.harvests!=0:
 			return false
 	else:
 		var crop: Dictionary = Crops.definition(field.crop_id)
-		if crop.is_empty() or float(growth) > crop.duration_seconds:
+		if crop.is_empty() or float(growth) > _cycle_duration(field):
 			return false
-		if field.watered and float(growth) < crop.duration_seconds * crop.water_progress:
+		if field.watered and float(growth) < _cycle_duration(field) * crop.water_progress:
 			return false
 	return true
 

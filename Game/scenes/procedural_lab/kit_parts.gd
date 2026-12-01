@@ -29,6 +29,7 @@ func build() -> Node3D:
 			for i: int in batch.instance_count:
 				batch.set_instance_transform(i,groups[key][i]*source.pose)
 			var node := MultiMeshInstance3D.new()
+			node.set_meta("construction_component",true)
 			node.name = part+"_"+detail
 			node.multimesh = batch
 			if detail == "near": node.visibility_range_end = 26

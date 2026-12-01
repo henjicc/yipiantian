@@ -244,7 +244,15 @@ func apply_construction(value: Dictionary) -> bool:
 		angles.trellis=90.0+Construction.trellis_yaw(self)
 		var size: Vector3=Construction.trellis_size(self)
 		var pose: Transform3D=Construction.trellis_pose(self)
-		slots.hanging_03=pose*Vector3(size.y*.5,size.z-.3,size.x*.5-.2)
+		if construction.trellis_paths.is_empty():
+			slots.hanging_03=pose*Vector3(size.y*.5,size.z-.3,size.x*.5-.2)
+		else:
+			var first: Dictionary=Construction.trellis_runs(self)[0]
+			var a:=Vector2(first.points[0][0],first.points[0][1])
+			var b:=Vector2(first.points[1][0],first.points[1][1])
+			var side:=Vector2(-(b-a).y,(b-a).x).normalized()
+			var hook: Vector2=b-side*size.y*.5
+			slots.hanging_03=pose*Vector3(hook.x,size.z-.3,hook.y)
 		# This is generated scenery, not a player placement. Keep the flower clump
 		# beside the enlarged bed, away from its poles and the front tree trunk.
 		flower_centres[0]=Construction.trellis_flower_center(self)

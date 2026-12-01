@@ -22,3 +22,12 @@
 - 验证入口：`tests/trellis_planting_state_test.gd` 与 `tests/trellis_planting_test.gd`；实景验收结果以项目上下文中的最终批次为准。本节点可以从程序源补拍，没有录制视频。
 
 最终实景批次 `.local/verification/trellis-planting-1789835286/`，31项操作检查通过，已查看成熟藤蔓两侧近景、原地保存后与重开夜景。根部与提示面按菜架土床的同一高度剖面贴地；聚焦时局部提示增强后的夜景补查在 `trellis-planting-1789835467/`，2项操作通过并查看小窗口图。当前模型用于实际玩法验证，不宣称已完成精细藤蔓美术或用户主观验收。
+
+## 自绘竹架新增作物 · 2026-09-25
+
+- 工具：内置 `image_gen.imagegen`，未返回可核对的精确模型版本及费用。
+- 豇豆原图：`cowpea_source.png`；游戏图标：`Game/art/ui/crops/cowpea.png`。原始输出保存在 `%USERPROFILE%/.codex/generated_images/01a0d747-38ba-7c30-a61f-5e257f012566/exec-e4574d91-e7ce-4def-b8ff-1837c3e4a281.png`。
+- 扁豆原图：`hyacinth_bean_source.png`；游戏图标：`Game/art/ui/crops/hyacinth_bean.png`。原始输出保存在 `%USERPROFILE%/.codex/generated_images/01a0d747-38ba-7c30-a61f-5e257f012566/exec-30bb65c3-7c0a-4f6f-9503-ae4e7b7bc5b2.png`。
+- 两张图均要求透明背景、单枚可辨识的豆荚和叶花细节，延续江南工笔淡彩及低饱和游戏图标风格；仓库源图与运行图未做额外像素编辑。
+- 三维源为 `Game/presentation/trellis_vine.gd`，随生长阶段派生藤、叶、花、果，收获轮次由 `FarmState` 保存。程序几何不另存 GLB。
+- 实际 Godot 镜头及鼠标种植、三轮采收、小窗口夜景检查：`.local/verification/trellis-planting-1876661/`，28 项通过；近景图包括 `luffa-root-close.png`、`cowpea-root-close.png`、`hyacinth-root-close.png`。这些图只证明当前游戏镜头中的可辨识度与交互运行，不代表精细美术最终验收。

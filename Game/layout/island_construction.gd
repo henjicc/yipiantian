@@ -7,9 +7,11 @@ const CELL: float = IslandSpace.CELL
 const MAX_PATCHES: int = 256
 const BRUSH_SIZE: float = 1.5
 const Flocks=preload("res://layout/flock_layout.gd")
+const RackPath=preload("res://scenes/procedural_lab/rack_path.gd")
+const DrawPath=preload("res://scenes/procedural_lab/railing_path.gd")
 
 static func initial() -> Dictionary:
-	return {"land":[],"east_land":[],"trellis":[],"bridge":[],"flocks":Flocks.initial(),"buildings":Buildings.initial()}
+	return {"land":[],"east_land":[],"trellis":[],"trellis_paths":[],"trellis_bay":1.2,"bridge":[],"flocks":Flocks.initial(),"buildings":Buildings.initial()}
 
 static func numbers(value: Variant, count: int) -> bool:
 	if not value is Array or value.size()!=count: return false
@@ -18,7 +20,7 @@ static func numbers(value: Variant, count: int) -> bool:
 	return true
 
 static func valid(data: Variant) -> bool:
-	if not data is Dictionary or data.size()!=6 or not Buildings.valid(data.get("buildings")): return false
+	if not data is Dictionary or data.size()!=8 or not Buildings.valid(data.get("buildings")): return false
 	for key: String in ["land","east_land"]:
 		if not data.get(key) is Array or data[key].size()>MAX_PATCHES: return false
 	for patch: Variant in data.land+data.east_land:
@@ -31,6 +33,7 @@ static func valid(data: Variant) -> bool:
 		if not numbers(data.trellis,6): return false
 		if data.trellis[0]<2 or data.trellis[0]>6 or data.trellis[1]<.8 or data.trellis[1]>2 or data.trellis[2]<1.6 or data.trellis[2]>3: return false
 		if absf(data.trellis[3])>24 or absf(data.trellis[4])>24 or data.trellis[5]<-180 or data.trellis[5]>=180: return false
+	if not _valid_trellis_paths(data.get("trellis_paths"),data.get("trellis_bay"),data.trellis): return false
 	if not data.bridge.is_empty():
 		if not numbers(data.bridge,6) and not numbers(data.bridge,7): return false
 		if float(data.bridge[5]) not in [0.0,1.0]: return false
@@ -41,6 +44,31 @@ static func valid(data: Variant) -> bool:
 		var distance: float=Vector2(data.bridge[0],data.bridge[1]).distance_to(Vector2(data.bridge[2],data.bridge[3]))
 		if distance<2 or distance>9: return false
 	return Flocks.valid(data.get("flocks"))
+
+static func _valid_trellis_paths(value: Variant,bay: Variant,parameters: Array) -> bool:
+	if not value is Array or value.size()>32 or not _is_finite_number(bay) or bay<.8 or bay>1.8: return false
+	if value.is_empty(): return true
+	var width: float=1.25 if parameters.is_empty() else parameters[1]
+	var total: float=0.0
+	var runs: Array=[]
+	for entry: Variant in value:
+		if not entry is Dictionary or entry.size()!=2 or not entry.get("points") is Array or not entry.get("closed") is bool: return false
+		if entry.points.size()<2 or entry.points.size()>256: return false
+		var points: Array[Vector3]=[]
+		var flat: Array[Vector2]=[]
+		for pair: Variant in entry.points:
+			if not numbers(pair,2) or absf(pair[0])>30 or absf(pair[1])>30: return false
+			points.append(Vector3(pair[0],0,pair[1]))
+			flat.append(Vector2(pair[0],pair[1]))
+		var fitted: Dictionary=DrawPath.constrain(flat,entry.closed,bay,"rack",width-.32)
+		if fitted.has("error") or fitted.get("adjusted",false): return false
+		for i: int in (points.size() if entry.closed else points.size()-1): total+=points[i].distance_to(points[(i+1)%points.size()])
+		runs.append({"points":points,"closed":entry.closed})
+	if total>80.0: return false
+	return RackPath.prepare(runs,width-.32).is_empty()
+
+static func _is_finite_number(value: Variant) -> bool:
+	return (value is int or value is float) and is_finite(float(value))
 
 static func rectangle(values: Array) -> PackedVector2Array:
 	return IslandSpace.rectangle(Vector2(values[0],values[1]), Vector2(values[2],values[3]))
@@ -110,14 +138,67 @@ static func trellis_parameters(plan: RefCounted) -> Array:
 	var size: Vector3=trellis_size(plan)
 	return [size.x,size.y,size.z,plan.anchors.trellis.x,plan.anchors.trellis.z,trellis_yaw(plan)]
 
+static func trellis_runs(plan: RefCounted) -> Array:
+	var paths: Array=plan.construction.trellis_paths
+	if not paths.is_empty(): return paths
+	var length: float=trellis_size(plan).x-.33
+	var count: int=ceili(length/float(plan.construction.trellis_bay))
+	var points: Array=[]
+	for i: int in count+1: points.append([0.0,lerpf(-length*.5,length*.5,float(i)/count)])
+	return [{"points":points,"closed":false}]
+
 static func trellis_footprint(plan: RefCounted) -> PackedVector2Array:
 	var size: Vector3=trellis_size(plan)
-	return IslandSpace.footprint(Vector2(size.y+.2,size.x+.088),trellis_pose(plan))
+	# Foot centres inset from the roof, plus the actual bamboo post diameter.
+	if plan.construction.trellis_paths.is_empty(): return IslandSpace.footprint(Vector2(size.y-.19,size.x-.20),trellis_pose(plan))
+	return _trellis_bounds(trellis_footprints(plan))
+
+static func trellis_footprints(plan: RefCounted) -> Array[PackedVector2Array]:
+	return _trellis_strips(plan,trellis_size(plan).y-.19)
+
+static func trellis_bed_footprint(plan: RefCounted) -> PackedVector2Array:
+	var size: Vector3=trellis_size(plan)
+	if plan.construction.trellis_paths.is_empty(): return IslandSpace.footprint(Vector2(size.y+.08,size.x+.08),trellis_pose(plan))
+	return _trellis_bounds(trellis_bed_footprints(plan))
+
+static func trellis_bed_footprints(plan: RefCounted) -> Array[PackedVector2Array]:
+	return _trellis_strips(plan,trellis_size(plan).y+.08)
+
+static func _trellis_strips(plan: RefCounted,width: float) -> Array[PackedVector2Array]:
+	var result: Array[PackedVector2Array]=[]
+	var pose: Transform3D=trellis_pose(plan)
+	for run: Dictionary in trellis_runs(plan):
+		for i: int in (run.points.size() if run.closed else run.points.size()-1):
+			var a:=Vector2(run.points[i][0],run.points[i][1])
+			var b:=Vector2(run.points[(i+1)%run.points.size()][0],run.points[(i+1)%run.points.size()][1])
+			var side:=Vector2(-(b-a).y,(b-a).x).normalized()*width*.5
+			var polygon:=PackedVector2Array()
+			for p: Vector2 in [a+side,b+side,b-side,a-side]:
+				var world: Vector3=pose*Vector3(p.x,0,p.y)
+				polygon.append(Vector2(world.x,world.z))
+			result.append(polygon)
+	return result
+
+static func _trellis_bounds(polygons: Array[PackedVector2Array]) -> PackedVector2Array:
+	var bounds:=Rect2(polygons[0][0],Vector2.ZERO)
+	for polygon: PackedVector2Array in polygons:
+		for point: Vector2 in polygon: bounds=bounds.expand(point)
+	return IslandSpace.rectangle(bounds.position,bounds.size)
 
 static func trellis_flower_center(plan: RefCounted) -> Vector3:
 	var size: Vector3=trellis_size(plan)
 	var pose: Transform3D=trellis_pose(plan)
 	var candidates: Array[Vector3]=[]
+	if not plan.construction.trellis_paths.is_empty():
+		for run: Dictionary in trellis_runs(plan):
+			for i: int in (run.points.size() if run.closed else run.points.size()-1):
+				var a:=Vector2(run.points[i][0],run.points[i][1])
+				var b:=Vector2(run.points[(i+1)%run.points.size()][0],run.points[(i+1)%run.points.size()][1])
+				var middle: Vector2=(a+b)*.5
+				var side:=Vector2(-(b-a).y,(b-a).x).normalized()
+				for sign: float in [1.0,-1.0]:
+					var point: Vector2=middle+side*sign*(size.y*.5+.55)
+					candidates.append(pose*Vector3(point.x,0,point.y))
 	for side: float in [-1.0,1.0]:
 		for end: float in [1.0,-1.0,0.0]:
 			candidates.append(pose*Vector3(side*(size.y*.5+.55),0,end*minf(1.55,size.x*.5-.65)))

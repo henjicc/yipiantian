@@ -19,6 +19,8 @@ var edit_result: Dictionary = {}
 var base_paths: Array = []
 var working_paths: Array = []
 var erased_samples: int = 0
+var stable_result: Dictionary = {}
+var stable_samples: int = 0
 var cursor := MeshInstance3D.new()
 var cursor_material := StandardMaterial3D.new()
 var cursor_screen: Vector2 = Vector2.INF
@@ -60,7 +62,7 @@ func handle_input(event: InputEvent) -> bool:
 				var result: Dictionary = edit_result
 				cancel()
 				if result.has("error"): lab.status.text=result.error
-				elif result.get("unchanged",false): lab.status.text="这里没有擦到栏杆"
+				elif result.get("unchanged",false): lab.status.text="这里没有擦到构件"
 				else: lab.accept_paths(result.paths)
 				update_cursor(event.position)
 		return true
@@ -81,8 +83,9 @@ func handle_unhandled(event: InputEvent) -> bool:
 		var point: Variant = _point(event.position)
 		if point != null:
 			active=true; stroke=[]; lab.dragging=0
-			base_paths=lab.drawn_paths.duplicate(true) if lab.custom_railing else (Edit.from_plan(lab.current_plan) if erasing else [])
+			base_paths=lab.drawn_paths.duplicate(true) if lab.custom_path else (Edit.from_plan(lab.current_plan) if erasing else [])
 			working_paths=base_paths.duplicate(true); erased_samples=0
+			stable_result={}; stable_samples=0
 			lab.desired_distance=lab.distance
 			set_process(true)
 			_sample(event.position)
@@ -93,6 +96,7 @@ func handle_unhandled(event: InputEvent) -> bool:
 func cancel() -> void:
 	active=false; pending=false; stroke=[]; last_plan={}
 	edit_result={}; base_paths=[]; working_paths=[]; erased_samples=0
+	stable_result={}; stable_samples=0
 	cursor.visible=false; cursor_screen=Vector2.INF
 	set_process(enabled)
 	if is_instance_valid(preview): preview.free()
@@ -133,36 +137,66 @@ func _over_ui(screen: Vector2) -> bool:
 
 func _refresh() -> void:
 	pending=false; last_preview_ms=Time.get_ticks_msec()
-	var options: Dictionary = lab.current_plan.settings.duplicate(true)
+	var options: Dictionary = lab.current_options()
 	options.erase("stroke")
 	if erasing:
 		working_paths=Edit.erase(working_paths,stroke.slice(maxi(0,erased_samples-1)))
 		erased_samples=stroke.size()
 		edit_result={"paths":working_paths.duplicate(true),"unchanged":working_paths==base_paths}
-	else: edit_result=Edit.draw(base_paths,stroke,options.bay)
+	else:
+		if stable_result.is_empty():
+			edit_result=Edit.draw(base_paths,stroke,options.bay,lab.kind,options.get("width",1.8),true)
+		elif stable_samples==stroke.size() or stable_result.get("connected",false):
+			return
+		else:
+			var path: Dictionary=stable_result.paths[-1]
+			var tail: Array=[path.points[-1]]
+			tail.append_array(stroke.slice(stable_samples))
+			edit_result=Edit.draw(stable_result.paths,tail,options.bay,lab.kind,options.get("width",1.8),true)
+			# An impossible new turn must not erase or globally straighten the
+			# successful prefix. Keep it visible until the tail can extend again.
+			if edit_result.has("error"):
+				edit_result=stable_result
+				return
 	last_plan=edit_result
 	if not edit_result.has("error"):
 		options.paths=edit_result.paths
-		last_plan=Kit.plan(lab.seed_input.text,options,"railing")
+		last_plan=Kit.plan(lab.seed_input.text,options,lab.kind)
 		if last_plan.has("error"): edit_result=last_plan
+		else: edit_result.paths=last_plan.settings.paths
+	if not erasing:
+		if edit_result.has("error") and not stable_result.is_empty():
+			edit_result=stable_result
+			last_plan=Kit.plan(lab.seed_input.text,options.merged({"paths":edit_result.paths},true),lab.kind)
+			return
+		if not edit_result.has("error"):
+			edit_result.connected=edit_result.paths[-1].closed or not Edit.endpoint(base_paths,Edit.v(stroke[-1])).is_empty()
+			stable_result=edit_result.duplicate(true); stable_samples=stroke.size()
+	if lab.kind=="rack" and edit_result.has("error"):
+		edit_result.error=edit_result.error.replace("栏杆","竹架")
 	if is_instance_valid(preview): preview.free()
 	preview=Node3D.new(); add_child(preview)
 	preview.position.y=lab._stage_height(options)
 	if not last_plan.has("error"):
-		preview.add_child(Kit.build(last_plan))
+		# The rack's rope mesh is built on release, not at every brush sample.
+		preview.add_child(Kit.build(last_plan,false))
 		_show_previous(false)
 	else: _show_previous(true)
 	if stroke.size() < 2: return
 	# A flat ribbon remains readable at the lab's reduced rendering resolution.
 	var ribbon := ImmediateMesh.new()
 	ribbon.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i: int in range(stroke.size()-1):
-		var a := Vector3(stroke[i][0],0,stroke[i][1])
-		var b := Vector3(stroke[i+1][0],0,stroke[i+1][1])
-		var side: Vector3 = (b-a).normalized().cross(Vector3.UP)*.025
-		for vertex: Vector3 in [a-side,b-side,a+side,a+side,b-side,b+side]:
-			vertex.y=Kit.ground(vertex.x,options.slope)+.025
-			ribbon.surface_add_vertex(vertex)
+	var routes: Array = [{"points":stroke,"closed":false}] if erasing or last_plan.has("error") else Edit.from_plan(last_plan)
+	for route: Dictionary in routes:
+		var route_points: Array = route.points
+		for i: int in range(route_points.size() if route.closed else route_points.size()-1):
+			var j: int = (i+1)%route_points.size()
+			var a := Vector3(route_points[i][0],0,route_points[i][1])
+			var b := Vector3(route_points[j][0],0,route_points[j][1])
+			var side: Vector3 = (b-a).normalized().cross(Vector3.UP)*.025
+			for vertex: Vector3 in [a-side,b-side,a+side,a+side,b-side,b+side]:
+				vertex.y=Kit.ground(vertex.x,options.slope)+.025
+				ribbon.surface_add_vertex(vertex)
 	ribbon.surface_end()
 	var line := MeshInstance3D.new()
 	line.mesh=ribbon

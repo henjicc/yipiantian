@@ -28,6 +28,7 @@ var _wanted: Dictionary={}
 var _working: Dictionary={}
 var _obstacles: Dictionary={}
 var _dimensions:=Vector3.ZERO
+var _structure_key: Array=[]
 var _contact_pose:=Transform3D.IDENTITY
 var _followers: Array[Dictionary]=[]
 var _hidden: Array[Node3D]=[]
@@ -36,13 +37,12 @@ var _due: int=0
 var _retiring: bool=false
 var _accepted: bool=false
 var _restored: bool=false
-var _original_geometry: bool=false
-var _last_footprint: PackedVector2Array
+var _last_beds: Array[PackedVector2Array]=[]
 
 func configure(scene: Node3D) -> void:
 	main=scene;environment=main.get_node("Environment")
 	core=Cover.new();add_child(core);core.copy_tiles(environment.get_node("GroundCover/CoreGrass"))
-	_last_footprint=core._exclusions[2]
+	_last_beds=Construction.trellis_bed_footprints(environment.plan)
 	expansion=Cover.new();add_child(expansion);expansion.copy_tiles(environment.get_node("ExpansionGrass"))
 	paths=environment.get_node("GardenPaths").duplicate(0);add_child(paths)
 	fence=Fence.build(environment.plan.fences,environment.plan.fence_style);add_child(fence)
@@ -63,24 +63,20 @@ func update(plan: RefCounted) -> void:
 	_wanted=plan.snapshot();validated=null;routes=null
 	main.trellis_crops.preview_plan=plan;main.refresh_trellis()
 	var dimensions: Vector3=Construction.trellis_size(plan)
-	var original: bool=plan.construction.trellis.is_empty()
-	if not is_instance_valid(structure) or dimensions!=_dimensions or original!=_original_geometry:
+	var structure_key: Array=[dimensions,plan.construction.trellis_bay,plan.construction.trellis_paths]
+	if not is_instance_valid(structure) or structure_key!=_structure_key:
 		for node: Node in [structure,bed,support,contacts]:
 			if is_instance_valid(node): node.free()
-		if original:
-			structure=load("res://art/environment/modules/climbing_trellis.glb").instantiate()
-			structure.position=plan.anchors.trellis;structure.rotation.y=deg_to_rad(plan.angles.trellis)
-			environment._apply_pigment(structure,"climbing_trellis")
-		else: structure=Structures.trellis(plan)
+		structure=Structures.trellis(plan,false)
 		add_child(structure);structure.name="EntranceTrellis"
 		var cover:=Cover.new();add_child(cover);cover._build_trellis_bed(plan)
 		bed=cover.get_node("ClimbingBed");bed.reparent(self);cover.free()
 		support=Structures.trellis_support(plan);add_child(support)
 		contacts=Contacts.new();add_child(contacts);contacts.configure_bounds(plan.buildable_bounds().grow(.6))
 		contacts.collect(structure,[plan.anchors.trellis.y+.002]);contacts.bake()
-		_contact_pose=Construction.trellis_pose(plan);_dimensions=dimensions;_original_geometry=original
+		_contact_pose=Construction.trellis_pose(plan);_dimensions=dimensions;_structure_key=structure_key.duplicate(true)
 	var pose: Transform3D=Construction.trellis_pose(plan)
-	structure.transform=pose*Transform3D(Basis(Vector3.UP,PI/2),Vector3.ZERO) if original else pose
+	structure.transform=pose
 	bed.position=plan.anchors.trellis;bed.rotation.y=deg_to_rad(Construction.trellis_yaw(plan))
 	support.transform=pose
 	contacts.transform=pose*_contact_pose.affine_inverse()
@@ -89,33 +85,40 @@ func update(plan: RefCounted) -> void:
 		pair.copy.global_transform=pair.pose;pair.copy.global_position+=delta
 	main.decoration_layout.preview_attachment("hanging_03",plan)
 	_obstacles=environment.layout_obstacles.duplicate(true)
-	_obstacles.erase("EntranceTrellis")
+	for key: String in _obstacles.keys():
+		if key=="EntranceTrellis" or key.begins_with("EntranceTrellis_"): _obstacles.erase(key)
 	for key: String in _obstacles.keys():
 		if key.begins_with("Flowers0_"): _obstacles.erase(key)
 	_obstacles.merge(main.decoration_layout.ground_footprints())
 	message=_placement_issue(plan)
-	_obstacles.EntranceTrellis=_footprint(plan)
+	var pieces: Array[PackedVector2Array]=Construction.trellis_footprints(plan)
+	for i: int in pieces.size(): _obstacles["EntranceTrellis_%d"%i]=pieces[i]
 	for pair: Dictionary in _followers:
 		if not String(pair.source.name).begins_with("Flowers0_"): continue
 		var polygon: PackedVector2Array=_flower_footprint(pair)
 		if polygon.size()>=3: _obstacles[String(pair.source.name)]=polygon
-	core._exclusions[2]=_footprint(plan)
+	var next_beds: Array[PackedVector2Array]=Construction.trellis_bed_footprints(plan)
+	core._exclusions.resize(7);expansion._exclusions.resize(7)
+	core._exclusions[2]=Construction.trellis_bed_footprint(plan) if plan.construction.trellis_paths.is_empty() else PackedVector2Array()
 	expansion._exclusions[2]=core._exclusions[2]
+	if not plan.construction.trellis_paths.is_empty():
+		core._exclusions.append_array(next_beds);expansion._exclusions.append_array(next_beds)
 	plan.paths=environment.plan.paths.duplicate()
-	var changed: Dictionary=Cover.grass_cells([_last_footprint,core._exclusions[2]])
+	var changed: Dictionary=Cover.grass_cells(_last_beds+next_beds)
 	core.update_tiles(plan,false,changed);expansion.update_tiles(plan,true,changed)
-	_last_footprint=core._exclusions[2]
+	_last_beds=next_beds
 	pending=message.is_empty();_due=Time.get_ticks_msec()+120
 	checked.emit()
 
 func _placement_issue(plan: RefCounted) -> String:
-	if not main.farm_state.trellis_retains_crops(plan): return "架上还有作物，请保留种植位或先收获。"
-	var footprint: PackedVector2Array=_footprint(plan)
-	if plan.supporting_island(footprint)<0: return "菜架需要完整落在平地上。"
-	for key: String in _obstacles:
-		if IslandSpace.overlaps(footprint,_obstacles[key]): return "菜架碰到了景物或摆件，请调整位置或大小。"
-	for i: int in plan.fields.size():
-		if IslandSpace.overlaps(footprint,plan.field_polygon(i,.12)): return "这里需要留给田地。"
+	var affected: Array[String]=main.farm_state.trellis_removed_crops(plan)
+	if not affected.is_empty(): return "这次调整会移除 %d 处已有作物的根位（红色标出），请保留这些位置或先收获。"%affected.size()
+	for footprint: PackedVector2Array in Construction.trellis_footprints(plan):
+		if plan.supporting_island(footprint)<0: return "菜架需要完整落在平地上。"
+		for key: String in _obstacles:
+			if IslandSpace.overlaps(footprint,_obstacles[key]): return "菜架碰到了景物或摆件，请调整位置或大小。"
+		for i: int in plan.fields.size():
+			if IslandSpace.overlaps(footprint,plan.field_polygon(i,.12)): return "这里需要留给田地。"
 	for pair: Dictionary in _followers:
 		if not String(pair.source.name).begins_with("Flowers0_"): continue
 		var polygon: PackedVector2Array=_flower_footprint(pair)
@@ -129,8 +132,10 @@ func _placement_issue(plan: RefCounted) -> String:
 	return animal_issue(plan)
 
 func animal_issue(plan: RefCounted) -> String:
-	var issue: String=main.decoration_layout._animal_issue(_footprint(plan))
-	if not issue.is_empty(): return issue
+	var issue: String=""
+	for footprint: PackedVector2Array in Construction.trellis_footprints(plan):
+		issue=main.decoration_layout._animal_issue(footprint)
+		if not issue.is_empty(): return issue
 	for pair: Dictionary in _followers:
 		if String(pair.source.name).begins_with("Flowers0_"):
 			issue=main.decoration_layout._animal_issue(_flower_footprint(pair))
@@ -138,8 +143,21 @@ func animal_issue(plan: RefCounted) -> String:
 	return ""
 
 func _footprint(plan: RefCounted) -> PackedVector2Array:
-	if plan.construction.trellis.is_empty(): return Space.cached_footprint(structure,plan.ground_height-.08,plan.ground_height+.62)
 	return Construction.trellis_footprint(plan)
+
+func finalize_geometry() -> void:
+	# A failed farm save may retry; retain the already completed visible model.
+	if structure.get_meta("geometry_complete",false): return
+	var completed: Node3D=await Structures.trellis_async(validated,get_tree(),func(done: int,total: int) -> void:
+		main.island_builder.set_busy(true,"正在整理菜架 · %d / %d"%[done,total]))
+	if completed==null: return
+	if _retiring:
+		completed.free();return
+	structure.get_node("BakedRack").free()
+	var model: Node3D=completed.get_node("BakedRack")
+	model.reparent(structure,false)
+	completed.free()
+	structure.set_meta("geometry_complete",true)
 
 func _flower_footprint(pair: Dictionary) -> PackedVector2Array:
 	var delta: Vector3=pair.copy.global_position-pair.pose.origin

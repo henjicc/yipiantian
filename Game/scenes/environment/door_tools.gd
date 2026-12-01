@@ -48,7 +48,7 @@ func _ground(prop: Node3D, floor_y: float) -> void:
 				bottom = minf(bottom, mesh.to_global(point).y)
 	if is_finite(bottom): prop.global_position.y += floor_y-bottom
 
-func tool_for_mesh(mesh: MeshInstance3D) -> String:
+func tool_for_mesh(mesh: GeometryInstance3D) -> String:
 	for id: String in tools:
 		if tools[id].is_ancestor_of(mesh) or tools[id]==mesh: return id
 	return ""

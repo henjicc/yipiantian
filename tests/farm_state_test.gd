@@ -28,7 +28,7 @@ func _test_initial_state_and_isolation() -> void:
 	var farm := Farm.new(START)
 	var initial: Dictionary = farm.snapshot()
 	_expect(initial.fields.size() == 7 and farm.field_ids().size() == 6, "Six beds and one trellis planting area")
-	_expect(Crops.total_harvested(initial.harvested) == 0 and initial.harvested.size() == 13, "Tutorial crops do not award baskets automatically")
+	_expect(Crops.total_harvested(initial.harvested) == 0 and initial.harvested.size() == Crops.crop_ids().size(), "Tutorial crops do not award baskets automatically")
 	_expect(farm.get_cell("field_01", "cell_06").stage == "empty" and farm.get_cell("field_02", "cell_06").stage == "empty", "Two initial empty fields")
 	_expect(farm.get_cell("field_03", "cell_06").stage == "mature", "First harvest available immediately")
 	_expect(is_equal_approx(farm.get_cell("field_04", "cell_06").progress, 0.2), "Initial greens progress")

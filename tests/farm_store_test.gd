@@ -213,7 +213,7 @@ func _test_current_boundaries() -> void:
 	var data: Dictionary = farm.snapshot()
 	for field_id: String in farm.field_ids():
 		for cell_id: String in farm.cell_ids(field_id):
-			data.fields[field_id].cells[cell_id] = {"crop_id": "radish", "growth_seconds": 4321.123456789, "last_settled_utc_seconds": 1.7976931348623157e308, "watered": true, "ground":"ready"}
+			data.fields[field_id].cells[cell_id] = {"crop_id": "radish", "growth_seconds": 4321.123456789, "last_settled_utc_seconds": 1.7976931348623157e308, "watered": true, "ground":"ready", "harvests":0}
 	for crop_id: String in Farm.Crops.crop_ids():
 		data.harvested[crop_id] = Farm.MAX_HARVEST_COUNT
 	var decorations := Decorations.new()
@@ -259,7 +259,7 @@ func _test_current_boundaries() -> void:
 	var loaded: Dictionary = Store.new(mixed_dir).load_state()
 	_expect(loaded.farm == mixed.snapshot() and loaded.decorations == decorations.snapshot(), "Mixed crops, independent water and decorations restore exactly")
 	var construction: Dictionary=mixed.snapshot().layout
-	construction.construction={"east_land":[],"land":[[0,6,3,2.5]],"trellis":[4.9,.8,2.4,-5.8,1.05,0],"buildings":{"house":[],"kitchen":[]},"bridge":[5.40000009536743,-.10000038146973,11,.10000038146973,1.2,1],"flocks":{"duck":{"count":7,"area":[-12,4,4,6]},"goose":{"count":4,"area":[]},"hen":{"count":5,"area":[]}}}
+	construction.construction={"east_land":[],"land":[[0,6,3,2.5]],"trellis":[4.9,.8,2.4,-5.8,1.05,0],"trellis_paths":[],"trellis_bay":1.2,"buildings":{"house":[],"kitchen":[]},"bridge":[5.40000009536743,-.10000038146973,11,.10000038146973,1.2,1],"flocks":{"duck":{"count":7,"area":[-12,4,4,6]},"goose":{"count":4,"area":[]},"hen":{"count":5,"area":[]}}}
 	_expect(mixed.apply_layout(construction,20001.0).ok,"Construction parameters join the farm state")
 	_expect(mixed_store.save(mixed.snapshot(),decorations.snapshot()).ok,"Construction parameters save")
 	var built: Dictionary=Store.new(mixed_dir).load_state()

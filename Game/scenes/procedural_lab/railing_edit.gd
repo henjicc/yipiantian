@@ -25,7 +25,7 @@ static func endpoint(paths: Array,at: Vector2) -> Dictionary:
 				best={"path":i,"side":side,"point":point}
 	return best
 
-static func draw(paths: Array,stroke: Array,bay: float) -> Dictionary:
+static func draw(paths: Array,stroke: Array,bay: float,kind: String="railing",width: float=1.8,preserve_prefix: bool=false) -> Dictionary:
 	if stroke.size() < 2: return {"error":"线太短，请画长一些"}
 	var raw: Array = stroke.duplicate(true)
 	var start: Dictionary = endpoint(paths,v(raw[0]))
@@ -34,7 +34,10 @@ static func draw(paths: Array,stroke: Array,bay: float) -> Dictionary:
 	if not end.is_empty(): raw[-1]=xy(end.point)
 	if not start.is_empty() and not end.is_empty() and start.path==end.path and start.side==end.side:
 		return {"error":"起点和终点接到了同一个断口"}
-	var fitted: Dictionary = Path.fit(raw,bay)
+	# Closing a remaining gap is allowed below the minimum freehand stroke
+	# length, provided two distinct posts can still fit at its snapped ends.
+	var minimum: float=Path.MIN_EDGE if not start.is_empty() and not end.is_empty() else .65
+	var fitted: Dictionary = Path.fit(raw,bay,kind,width,minimum)
 	if fitted.has("error"): return fitted
 	var points: Array = []
 	for point: Vector2 in fitted.points: points.append(xy(point))
@@ -53,6 +56,14 @@ static func draw(paths: Array,stroke: Array,bay: float) -> Dictionary:
 			var tail: Array = paths[end.path].points.duplicate(true)
 			if end.side==-1: tail.reverse()
 			joined.append_array(tail.slice(1))
+	# Fit the joined seam as well, including an abrupt turn at an existing end.
+	var locked: int=maxi(1,paths[start.path].points.size()-2) if preserve_prefix and not start.is_empty() else 0
+	var joined_fit: Dictionary = Path.constrain(vectors(joined),closed,bay,kind,width,locked)
+	if joined_fit.has("error"): return joined_fit
+	if joined_fit.get("adjusted",false):
+		joined=[]
+		for point: Vector2 in joined_fit.points: joined.append(xy(point))
+		closed=joined_fit.closed
 	var result: Array = []
 	for i: int in paths.size():
 		if (not start.is_empty() and i==start.path) or (not end.is_empty() and i==end.path): continue
